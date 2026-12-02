@@ -94,9 +94,12 @@ data class TimeControl(
     val label: String,
     val initialSeconds: Int,
     val incrementSeconds: Int,
-    val category: TimeControlCategory
+    val category: TimeControlCategory,
+    val isUntimed: Boolean = false
 ) {
     companion object {
+        val UNTIMED = TimeControl("Untimed", 0, 0, TimeControlCategory.CLASSICAL, isUntimed = true)
+
         val PRESETS = listOf(
             TimeControl("1+0", 60, 0, TimeControlCategory.BULLET),
             TimeControl("2+1", 120, 1, TimeControlCategory.BULLET),
@@ -143,6 +146,7 @@ data class TimeControl(
         }
 
         fun fromLabel(label: String): TimeControl {
+            if (label.equals("Untimed", ignoreCase = true) || label == "∞") return UNTIMED
             PRESETS.firstOrNull { it.label == label }?.let { return it }
             val parts = label.split("+")
             if (parts.size == 2) {

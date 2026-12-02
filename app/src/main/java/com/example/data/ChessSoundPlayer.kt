@@ -5,6 +5,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.SoundPool
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,8 +52,13 @@ class SoundEffectManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var soundPool: SoundPool? = null
+    private var bgSoundPool: SoundPool? = null
     private val rawSoundIds = HashMap<Int, Int>()
+    private val bgRawSoundIds = HashMap<Int, Int>()
     private val loadedSampleIds = HashSet<Int>()
+    private val bgLoadedSampleIds = HashSet<Int>()
+
+    private var vibrator: Vibrator? = null
 
     @Volatile
     private var masterVolume: Float = 0.85f
@@ -57,28 +66,67 @@ class SoundEffectManager {
     @Volatile
     private var currentPack: SoundPack = SoundPack.CLASSIC_WOOD
 
+    @Volatile
+    var vibrationEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var isAppForeground: Boolean = true
+        private set
+
     private val _lastPlayedEffect = MutableStateFlow<SoundEffect?>(null)
     val lastPlayedEffect: StateFlow<SoundEffect?> = _lastPlayedEffect.asStateFlow()
 
     private val _recentEvents = MutableStateFlow<List<SoundEffect>>(emptyList())
     val recentEvents: StateFlow<List<SoundEffect>> = _recentEvents.asStateFlow()
 
+    private val _backgroundPlayCount = MutableStateFlow(0)
+    val backgroundPlayCount: StateFlow<Int> = _backgroundPlayCount.asStateFlow()
+
+    private val _lastVibratedEffect = MutableStateFlow<SoundEffect?>(null)
+    val lastVibratedEffect: StateFlow<SoundEffect?> = _lastVibratedEffect.asStateFlow()
+
+    private val _vibrationCount = MutableStateFlow(0)
+    val vibrationCount: StateFlow<Int> = _vibrationCount.asStateFlow()
+
+    fun setAppForeground(inForeground: Boolean) {
+        isAppForeground = inForeground
+    }
+
     fun attachContext(context: Context) {
+        if (vibrator == null) {
+            vibrator = resolveVibrator(context.applicationContext)
+        }
         if (soundPool != null) return
         try {
-            val attrs = AudioAttributes.Builder()
+            val fgAttrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             val pool = SoundPool.Builder()
                 .setMaxStreams(4)
-                .setAudioAttributes(attrs)
+                .setAudioAttributes(fgAttrs)
                 .build()
             pool.setOnLoadCompleteListener { _, sampleId, status ->
                 if (status == 0) {
                     synchronized(loadedSampleIds) { loadedSampleIds.add(sampleId) }
                 }
             }
+
+            val bgAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val bgPool = SoundPool.Builder()
+                .setMaxStreams(4)
+                .setAudioAttributes(bgAttrs)
+                .build()
+            bgPool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) {
+                    synchronized(bgLoadedSampleIds) { bgLoadedSampleIds.add(sampleId) }
+                }
+            }
+
             val appCtx = context.applicationContext
             val rawResIds = listOf(
                 R.raw.sfx_move,
@@ -92,34 +140,49 @@ class SoundEffectManager {
             )
             rawResIds.forEach { resId ->
                 rawSoundIds[resId] = pool.load(appCtx, resId, 1)
+                bgRawSoundIds[resId] = bgPool.load(appCtx, resId, 1)
             }
             soundPool = pool
+            bgSoundPool = bgPool
         } catch (_: Throwable) {
             // Safe fallback if SoundPool unavailable in test environment
         }
     }
 
-    fun configure(volume: Float, pack: SoundPack) {
+    fun configure(volume: Float, pack: SoundPack, vibration: Boolean = vibrationEnabled) {
         masterVolume = volume.coerceIn(0f, 1f)
         currentPack = pack
+        vibrationEnabled = vibration
     }
 
     fun clearRecordedEvents() {
         _lastPlayedEffect.value = null
         _recentEvents.value = emptyList()
+        _backgroundPlayCount.value = 0
+        _lastVibratedEffect.value = null
+        _vibrationCount.value = 0
     }
 
     fun preview(effect: SoundEffect) {
         val vol = masterVolume.coerceAtLeast(0.45f)
         recordEvent(effect)
+        if (vibrationEnabled) {
+            triggerVibration(effect)
+        }
         dispatchPlayback(effect, vol, currentPack)
     }
 
-    fun play(effect: SoundEffect, enabled: Boolean) {
+    fun play(effect: SoundEffect, enabled: Boolean, vibrate: Boolean = vibrationEnabled) {
+        if (vibrate) {
+            triggerVibration(effect)
+        }
         if (!enabled) return
         val vol = masterVolume
         if (vol <= 0.01f) return
         recordEvent(effect)
+        if (!isAppForeground) {
+            _backgroundPlayCount.update { it + 1 }
+        }
         dispatchPlayback(effect, vol, currentPack)
     }
 
@@ -129,10 +192,14 @@ class SoundEffectManager {
     }
 
     private fun dispatchPlayback(effect: SoundEffect, volume: Float, pack: SoundPack) {
+        val inForeground = isAppForeground
         val rawRes = rawResourceFor(effect)
-        val pool = soundPool
-        val sampleId = if (pack == SoundPack.CLASSIC_WOOD && rawRes != null) rawSoundIds[rawRes] else null
-        val isPoolReady = sampleId != null && synchronized(loadedSampleIds) { sampleId in loadedSampleIds }
+        val pool = if (inForeground) soundPool else (bgSoundPool ?: soundPool)
+        val idMap = if (inForeground || bgSoundPool == null) rawSoundIds else bgRawSoundIds
+        val loadedSet = if (inForeground || bgSoundPool == null) loadedSampleIds else bgLoadedSampleIds
+
+        val sampleId = if (pack == SoundPack.CLASSIC_WOOD && rawRes != null) idMap[rawRes] else null
+        val isPoolReady = sampleId != null && synchronized(loadedSet) { sampleId in loadedSet }
 
         if (pool != null && isPoolReady && sampleId != null) {
             val rate = when (effect) {
@@ -141,8 +208,8 @@ class SoundEffectManager {
                 else -> 1.0f
             }
             try {
-                pool.play(sampleId, volume, volume, 1, 0, rate)
-                return
+                val streamId = pool.play(sampleId, volume, volume, 1, 0, rate)
+                if (streamId != 0) return
             } catch (_: Throwable) {
                 // Fall back to PCM synthesis below
             }
@@ -151,7 +218,7 @@ class SoundEffectManager {
         scope.launch {
             try {
                 val samples = synthesizeClip(effect, pack, volume)
-                playPcm(samples)
+                playPcm(samples, useNotificationStream = !inForeground)
             } catch (_: Throwable) {
                 // Ignore audio errors on headless/test devices
             }
@@ -161,12 +228,65 @@ class SoundEffectManager {
     fun release() {
         try {
             soundPool?.release()
+            bgSoundPool?.release()
         } catch (_: Throwable) {
             // Ignore cleanup errors
         } finally {
             soundPool = null
+            bgSoundPool = null
             rawSoundIds.clear()
+            bgRawSoundIds.clear()
             synchronized(loadedSampleIds) { loadedSampleIds.clear() }
+            synchronized(bgLoadedSampleIds) { bgLoadedSampleIds.clear() }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveVibrator(appCtx: Context): Vibrator? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val mgr = appCtx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                mgr?.defaultVibrator
+            } else {
+                appCtx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun triggerVibration(effect: SoundEffect) {
+        _lastVibratedEffect.value = effect
+        _vibrationCount.update { it + 1 }
+        val vib = vibrator ?: return
+        try {
+            if (!vib.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val vibEffect = when (effect) {
+                    SoundEffect.MOVE, SoundEffect.OPPONENT_MOVE ->
+                        VibrationEffect.createOneShot(18L, 95)
+                    SoundEffect.CAPTURE, SoundEffect.CASTLE, SoundEffect.PROMOTE ->
+                        VibrationEffect.createWaveform(longArrayOf(0L, 24L, 30L, 34L), intArrayOf(0, 140, 0, 185), -1)
+                    SoundEffect.CHECK ->
+                        VibrationEffect.createWaveform(longArrayOf(0L, 50L, 55L, 65L), intArrayOf(0, 210, 0, 240), -1)
+                    SoundEffect.CHECKMATE, SoundEffect.PUZZLE_SUCCESS ->
+                        VibrationEffect.createWaveform(longArrayOf(0L, 65L, 45L, 85L, 45L, 130L), intArrayOf(0, 210, 0, 230, 0, 255), -1)
+                    SoundEffect.DRAW, SoundEffect.GAME_END, SoundEffect.LOW_TIME, SoundEffect.PUZZLE_FAIL ->
+                        VibrationEffect.createWaveform(longArrayOf(0L, 45L, 45L, 45L), intArrayOf(0, 160, 0, 160), -1)
+                }
+                vib.vibrate(vibEffect)
+            } else {
+                val ms = when (effect) {
+                    SoundEffect.MOVE, SoundEffect.OPPONENT_MOVE -> 18L
+                    SoundEffect.CHECK -> 80L
+                    SoundEffect.CHECKMATE, SoundEffect.PUZZLE_SUCCESS -> 140L
+                    else -> 35L
+                }
+                vib.vibrate(ms)
+            }
+        } catch (_: Throwable) {
+            // Safe fallback if vibration permission or hardware unavailable in sandbox
         }
     }
 
@@ -181,13 +301,14 @@ class SoundEffectManager {
         SoundEffect.PUZZLE_FAIL -> R.raw.sfx_fail
     }
 
-    private fun playPcm(samples: ShortArray) {
+    private fun playPcm(samples: ShortArray, useNotificationStream: Boolean = false) {
         if (samples.isEmpty()) return
         val bufferBytes = samples.size * 2
+        val usage = if (useNotificationStream) AudioAttributes.USAGE_NOTIFICATION_EVENT else AudioAttributes.USAGE_GAME
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )

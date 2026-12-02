@@ -28,15 +28,20 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -45,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -93,6 +99,7 @@ import com.example.ui.theme.ArenaBackgroundPreset
 import com.example.ui.theme.BoardPatternStyle
 import com.example.ui.theme.BoardTheme
 import com.example.ui.theme.ChampionshipGold
+import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PieceStyle
@@ -107,6 +114,8 @@ fun ProfileScreen(
     achievements: List<AchievementItem>,
     settings: UserSettings,
     onOpenMatchAnalysis: (Long) -> Unit,
+    onResumeMatch: (MatchHistoryEntity) -> Unit = {},
+    onDeleteMatch: (Long) -> Unit = {},
     onOpenThemeStudio: (Int) -> Unit = {},
     onPreviewSound: (SoundEffect) -> Unit = {},
     puzzleAttempts: List<PuzzleAttemptEntity> = emptyList()
@@ -138,7 +147,9 @@ fun ProfileScreen(
             )
             1 -> MatchHistoryTab(
                 matches = matches,
-                onOpenMatchAnalysis = onOpenMatchAnalysis
+                onOpenMatchAnalysis = onOpenMatchAnalysis,
+                onResumeMatch = onResumeMatch,
+                onDeleteMatch = onDeleteMatch
             )
             else -> SettingsTab(
                 mainViewModel = mainViewModel,
@@ -441,13 +452,16 @@ private fun FormatStatRow(name: String, rating: Int, peak: Int, w: Int, l: Int, 
 @Composable
 private fun MatchHistoryTab(
     matches: List<MatchHistoryEntity>,
-    onOpenMatchAnalysis: (Long) -> Unit
+    onOpenMatchAnalysis: (Long) -> Unit,
+    onResumeMatch: (MatchHistoryEntity) -> Unit,
+    onDeleteMatch: (Long) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("ALL") }
     var selectedMatch by remember { mutableStateOf<MatchHistoryEntity?>(null) }
+    var matchPendingDelete by remember { mutableStateOf<MatchHistoryEntity?>(null) }
 
     val filtered = remember(matches, query, filter) {
         matches.filter { m ->
@@ -540,11 +554,22 @@ private fun MatchHistoryTab(
                                 "WHITE_WIN" -> "1-0"
                                 "BLACK_WIN" -> "0-1"
                                 "DRAW" -> "½-½"
+                                "IN_PROGRESS" -> "Auto-Saved"
                                 else -> "*"
                             },
                             style = MaterialTheme.typography.labelLarge,
-                            color = ChampionshipGold
+                            color = if (m.result == "IN_PROGRESS") EmeraldPrimary else ChampionshipGold
                         )
+                        IconButton(
+                            onClick = { matchPendingDelete = m },
+                            modifier = Modifier.testTag("delete_match_btn_${m.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Delete Match",
+                                tint = CrimsonRed
+                            )
+                        }
                     }
                     Text(
                         "${m.variant} · ${m.timeControlLabel} · ${m.moveCount} moves · ${CountryFlag.formatDuration(m.durationSeconds)} · ${m.termination}",
@@ -562,6 +587,7 @@ private fun MatchHistoryTab(
     }
 
     selectedMatch?.let { m ->
+        val canResume = m.result == "IN_PROGRESS" && m.movesSanCsv.isNotBlank()
         AlertDialog(
             onDismissRequest = { selectedMatch = null },
             title = { Text("${m.whiteName} vs ${m.blackName}") },
@@ -584,13 +610,26 @@ private fun MatchHistoryTab(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    selectedMatch = null
-                    onOpenMatchAnalysis(m.id)
-                }) {
-                    Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Replay & Analyze")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (canResume) {
+                        FilledTonalButton(
+                            onClick = {
+                                selectedMatch = null
+                                onResumeMatch(m)
+                            },
+                            modifier = Modifier.testTag("history_resume_match_btn")
+                        ) {
+                            Text("Resume")
+                        }
+                    }
+                    Button(onClick = {
+                        selectedMatch = null
+                        onOpenMatchAnalysis(m.id)
+                    }) {
+                        Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Analyze")
+                    }
                 }
             },
             dismissButton = {
@@ -601,7 +640,46 @@ private fun MatchHistoryTab(
                     IconButton(onClick = { shareText(context, m.pgnText) }) {
                         Icon(Icons.Filled.Share, contentDescription = "Share PGN")
                     }
+                    IconButton(
+                        onClick = { matchPendingDelete = m },
+                        modifier = Modifier.testTag("dialog_delete_match_btn_${m.id}")
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete Match", tint = CrimsonRed)
+                    }
                     TextButton(onClick = { selectedMatch = null }) { Text("Close") }
+                }
+            }
+        )
+    }
+
+    matchPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { matchPendingDelete = null },
+            title = { Text("Delete Match History?") },
+            text = {
+                Text("Remove \"${target.whiteName} vs ${target.blackName}\" (${target.openingName}) from your match history? This action cannot be undone.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMatch(target.id)
+                        if (selectedMatch?.id == target.id) {
+                            selectedMatch = null
+                        }
+                        matchPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                    modifier = Modifier.testTag("confirm_delete_match_btn")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { matchPendingDelete = null },
+                    modifier = Modifier.testTag("cancel_delete_match_btn")
+                ) {
+                    Text("Cancel")
                 }
             }
         )
@@ -630,7 +708,9 @@ private fun SettingsTab(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("profile_settings_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -789,7 +869,11 @@ private fun SettingsTab(
                     SettingSwitchRow("Show Board Coordinates", settings.showCoordinates) {
                         mainViewModel.updateSettings { s -> s.copy(showCoordinates = it) }
                     }
-                    SettingSwitchRow("Sound Effects", settings.soundEnabled) {
+                    SettingSwitchRow(
+                        label = "Sound Effects",
+                        checked = settings.soundEnabled,
+                        switchModifier = Modifier.testTag("settings_sound_switch")
+                    ) {
                         mainViewModel.updateSettings { s -> s.copy(soundEnabled = it) }
                     }
                     if (settings.soundEnabled) {
@@ -841,6 +925,7 @@ private fun SettingsTab(
                             ) {
                                 listOf(
                                     SoundEffect.MOVE to "Move",
+                                    SoundEffect.OPPONENT_MOVE to "Opponent",
                                     SoundEffect.CAPTURE to "Capture",
                                     SoundEffect.CASTLE to "Castle",
                                     SoundEffect.CHECK to "Check",
@@ -861,6 +946,34 @@ private fun SettingsTab(
                                 }
                             }
                         }
+                    }
+                    SettingSwitchRow(
+                        label = "Vibration Mode",
+                        checked = settings.vibrationEnabled,
+                        switchModifier = Modifier.testTag("settings_vibration_switch")
+                    ) {
+                        mainViewModel.setVibrationEnabled(it)
+                    }
+                    SettingSwitchRow(
+                        label = "Minimized Move Notifications",
+                        checked = settings.backgroundNotificationsEnabled,
+                        switchModifier = Modifier.testTag("settings_bg_notifications_switch")
+                    ) {
+                        mainViewModel.setBackgroundNotificationsEnabled(it)
+                    }
+                    OutlinedButton(
+                        onClick = { mainViewModel.resetAudioAndVibrationSettings() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_reset_audio_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Reset Audio and Vibration",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reset Audio & Vibration")
                     }
                     SettingSwitchRow("Move Animations", settings.animateMoves) {
                         mainViewModel.updateSettings { s -> s.copy(animateMoves = it) }
@@ -959,13 +1072,18 @@ private fun SettingsTab(
 }
 
 @Composable
-private fun SettingSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    switchModifier: Modifier = Modifier,
+    onCheckedChange: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = switchModifier)
     }
 }

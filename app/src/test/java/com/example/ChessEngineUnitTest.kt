@@ -346,7 +346,7 @@ class ChessEngineUnitTest {
             lastMoveGrade = null
         )
         assertTrue("Should return candidate move comparisons", candidatesFb.candidateMoves.isNotEmpty())
-        assertTrue(candidatesFb.headline.contains("Top 2"))
+        assertTrue(candidatesFb.headline.contains("Top 3"))
 
         val lessonFb = coach.answerCoachQuery(
             queryType = com.example.chess.coach.CoachQueryType.OPENING_ENDGAME_LESSON,

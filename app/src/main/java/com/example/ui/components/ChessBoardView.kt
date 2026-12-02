@@ -4,7 +4,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,8 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -23,18 +27,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.chess.engine.ChessBoard
@@ -42,10 +57,8 @@ import com.example.chess.engine.Move
 import com.example.chess.engine.Piece
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PieceType
-import androidx.compose.foundation.border
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import com.example.chess.engine.Square
+import kotlin.math.roundToInt
 import com.example.ui.theme.BoardPatternStyle
 import com.example.ui.theme.BoardTheme
 import com.example.ui.theme.ChampionshipGold
@@ -87,10 +100,28 @@ fun ChessBoardView(
     hidePiecesForBlindfold: Boolean = false,
     interactive: Boolean = true,
     onSquareTapped: (Int) -> Unit = {},
+    onPieceDraggedMove: ((fromSq: Int, toSq: Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val inCheckColor = if (board.isInCheck(board.sideToMove)) board.sideToMove else null
     val checkKingSq = if (inCheckColor != null) board.findKing(inCheckColor) else -1
+
+    var boardSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var dragFromSquare by remember { mutableStateOf<Int?>(null) }
+    var dragPiece by remember { mutableStateOf<Piece?>(null) }
+    var dragPointerOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragHoverSquare by remember { mutableStateOf<Int?>(null) }
+    var dragLegalMoves by remember { mutableStateOf<List<Move>>(emptyList()) }
+
+    val latestBoard by rememberUpdatedState(board)
+    val latestFlipped by rememberUpdatedState(flipped)
+    val latestInteractive by rememberUpdatedState(interactive)
+    val latestHidePieces by rememberUpdatedState(hidePiecesForBlindfold)
+    val latestOnTap by rememberUpdatedState(onSquareTapped)
+    val latestOnDragMove by rememberUpdatedState(onPieceDraggedMove)
+
+    val effectiveSelectedSquare = dragFromSquare ?: selectedSquare
+    val effectiveLegalMoves = if (dragFromSquare != null) dragLegalMoves else legalMovesForSelected
 
     val frameModifier = when (boardPattern) {
         BoardPatternStyle.CLASSIC_FLAT -> Modifier
@@ -110,6 +141,65 @@ fun ChessBoardView(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(10.dp))
             .then(frameModifier)
+            .onSizeChanged { boardSizePx = it }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { startOffset ->
+                        if (!latestInteractive || latestHidePieces || boardSizePx.width <= 0) return@detectDragGestures
+                        val startSq = offsetToBoardSquare(startOffset, boardSizePx, latestFlipped) ?: return@detectDragGestures
+                        val piece = latestBoard.pieceAt(startSq) ?: return@detectDragGestures
+                        if (piece.color != latestBoard.sideToMove) return@detectDragGestures
+                        val legal = latestBoard.generateLegalMovesFrom(startSq)
+                        if (legal.isEmpty()) return@detectDragGestures
+                        dragFromSquare = startSq
+                        dragPiece = piece
+                        dragPointerOffset = startOffset
+                        dragHoverSquare = startSq
+                        dragLegalMoves = legal
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (dragFromSquare == null) return@detectDragGestures
+                        change.consume()
+                        val w = boardSizePx.width.toFloat().coerceAtLeast(1f)
+                        val h = boardSizePx.height.toFloat().coerceAtLeast(1f)
+                        val next = Offset(
+                            x = (dragPointerOffset.x + dragAmount.x).coerceIn(0f, w - 1f),
+                            y = (dragPointerOffset.y + dragAmount.y).coerceIn(0f, h - 1f)
+                        )
+                        dragPointerOffset = next
+                        dragHoverSquare = offsetToBoardSquare(next, boardSizePx, latestFlipped)
+                    },
+                    onDragEnd = {
+                        val fromSq = dragFromSquare
+                        val dropSq = dragHoverSquare ?: offsetToBoardSquare(dragPointerOffset, boardSizePx, latestFlipped)
+                        val legal = dragLegalMoves
+                        dragFromSquare = null
+                        dragPiece = null
+                        dragHoverSquare = null
+                        dragLegalMoves = emptyList()
+
+                        if (fromSq != null && dropSq != null && dropSq != fromSq) {
+                            val isLegalDrop = legal.any { it.to == dropSq || (it.isCastling && it.castleRookFrom == dropSq) }
+                            if (isLegalDrop) {
+                                val handler = latestOnDragMove
+                                if (handler != null) {
+                                    handler(fromSq, dropSq)
+                                } else {
+                                    latestOnTap(fromSq)
+                                    latestOnTap(dropSq)
+                                }
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        dragFromSquare = null
+                        dragPiece = null
+                        dragHoverSquare = null
+                        dragLegalMoves = emptyList()
+                    }
+                )
+            }
+            .testTag("chess_board_view")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             for (displayRow in 0..7) {
@@ -122,18 +212,19 @@ fun ChessBoardView(
                         val baseColor = if (isLight) boardTheme.lightSquare else boardTheme.darkSquare
                         val piece = board.pieceAt(sq)
 
-                        val isSelected = sq == selectedSquare
+                        val isSelected = sq == effectiveSelectedSquare
                         val isLastFrom = sq == lastMoveFrom
                         val isLastTo = sq == lastMoveTo
                         val isHintSq = sq == hintFrom || sq == hintTo
                         val isCheckSq = sq == checkKingSq
                         val isControlledSq = sq in controlledSquares
 
-                        val matchingMove = legalMovesForSelected.firstOrNull {
+                        val matchingMove = effectiveLegalMoves.firstOrNull {
                             it.to == sq || (it.isCastling && it.castleRookFrom == sq)
                         }
                         val isLegalTarget = matchingMove != null
                         val isCaptureTarget = isLegalTarget && (piece != null || matchingMove?.isEnPassant == true)
+                        val isDragHoverLegal = dragFromSquare != null && sq == dragHoverSquare && isLegalTarget
 
                         val interactionSource = remember(sq) { MutableInteractionSource() }
 
@@ -158,6 +249,9 @@ fun ChessBoardView(
                                 .background(baseColor)
                                 .then(
                                     when {
+                                        isDragHoverLegal -> Modifier
+                                            .background(ChampionshipGold.copy(alpha = 0.45f))
+                                            .border(2.dp, ChampionshipGold)
                                         isSelected -> Modifier.background(boardTheme.selectedSquare)
                                         isLastTo -> Modifier.background(boardTheme.highlightTo)
                                         isLastFrom -> Modifier.background(boardTheme.highlightFrom)
@@ -233,8 +327,8 @@ fun ChessBoardView(
                                 }
                             }
 
-                            // Piece (hidden in Blindfold practice mode, still preserved in TalkBack semantics)
-                            if (piece != null && !hidePiecesForBlindfold) {
+                            // Piece (hidden in Blindfold practice mode or while actively dragged, still preserved in TalkBack semantics)
+                            if (piece != null && !hidePiecesForBlindfold && sq != dragFromSquare) {
                                 ChessPieceIcon(
                                     piece = piece,
                                     style = pieceStyle,
@@ -396,7 +490,42 @@ fun ChessBoardView(
                 }
             }
         }
+
+        // Floating dragged piece overlay
+        val activeDragPiece = dragPiece
+        if (activeDragPiece != null && boardSizePx.width > 0) {
+            val cellPx = boardSizePx.width / 8f
+            val cellDp = with(LocalDensity.current) { cellPx.toDp() }
+            val halfCell = cellPx / 2f
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (dragPointerOffset.x - halfCell).roundToInt(),
+                            (dragPointerOffset.y - halfCell).roundToInt()
+                        )
+                    }
+                    .size(cellDp)
+                    .scale(1.22f)
+                    .background(ChampionshipGold.copy(alpha = 0.16f), CircleShape)
+            ) {
+                ChessPieceIcon(
+                    piece = activeDragPiece,
+                    style = pieceStyle,
+                    modifier = Modifier.fillMaxSize().padding(2.dp)
+                )
+            }
+        }
     }
+}
+
+private fun offsetToBoardSquare(offset: Offset, boardSize: IntSize, flipped: Boolean): Int? {
+    if (boardSize.width <= 0 || boardSize.height <= 0) return null
+    val col = ((offset.x / boardSize.width.toFloat()) * 8f).toInt().coerceIn(0, 7)
+    val row = ((offset.y / boardSize.height.toFloat()) * 8f).toInt().coerceIn(0, 7)
+    val file = if (flipped) 7 - col else col
+    val rank = if (flipped) row else 7 - row
+    return Square.of(file, rank)
 }
 
 @Composable

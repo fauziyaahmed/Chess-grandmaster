@@ -1,9 +1,12 @@
 package com.example.data.repository
 
+import com.example.chess.engine.Chess960
+import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.GameResult
 import com.example.chess.engine.GameVariant
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PuzzleDifficulty
+import com.example.chess.engine.TimeControl
 import com.example.chess.engine.TimeControlCategory
 import com.example.data.AchievementItem
 import com.example.data.RatingCalculator
@@ -12,6 +15,7 @@ import com.example.data.local.ChessDao
 import com.example.data.local.ClubMemberEntity
 import com.example.data.local.MatchHistoryEntity
 import com.example.data.local.ModerationReportEntity
+import com.example.data.local.OngoingGameEntity
 import com.example.data.local.PlayerProfileEntity
 import com.example.data.local.PuzzleAttemptEntity
 import com.example.data.local.RatingSnapshotEntity
@@ -42,6 +46,12 @@ class ChessRepository(private val dao: ChessDao) {
         dao.observeTournamentMatches(tournamentId)
 
     suspend fun getMatchById(matchId: Long): MatchHistoryEntity? = dao.getMatchById(matchId)
+
+    suspend fun getOngoingGameOnce(): OngoingGameEntity? = dao.getOngoingGameOnce()
+
+    suspend fun saveOngoingGame(game: OngoingGameEntity) = dao.upsertOngoingGame(game)
+
+    suspend fun clearOngoingGame() = dao.clearOngoingGame()
 
     suspend fun ensureSeeded() {
         val existing = dao.getProfileOnce()
@@ -153,7 +163,8 @@ class ChessRepository(private val dao: ChessDao) {
         durationSeconds: Long,
         accuracyPercent: Double,
         pgnText: String,
-        isRated: Boolean = true
+        isRated: Boolean = true,
+        existingMatchId: Long? = null
     ): Long {
         val profile = dao.getProfileOnce() ?: PlayerProfileEntity()
         val formatKey = if (variant == GameVariant.FISCHER960) "FISCHER960" else category.name
@@ -193,8 +204,9 @@ class ChessRepository(private val dao: ChessDao) {
         val blackBefore = if (playerSide == PieceColor.BLACK) currentRating else opponentRating
         val blackAfter = if (playerSide == PieceColor.BLACK) newRating else opponentRating
 
-        val matchId = dao.insertMatch(
+        val insertedId = dao.insertMatch(
             MatchHistoryEntity(
+                id = existingMatchId ?: 0L,
                 whiteName = whiteName,
                 blackName = blackName,
                 whiteRatingBefore = whiteBefore,
@@ -219,6 +231,7 @@ class ChessRepository(private val dao: ChessDao) {
                 pgnText = pgnText
             )
         )
+        val matchId = if (existingMatchId != null && existingMatchId > 0L) existingMatchId else insertedId
 
         if (playerSide != null && playerScore != null) {
             val isWin = playerScore == 1.0
@@ -289,6 +302,72 @@ class ChessRepository(private val dao: ChessDao) {
         return matchId
     }
 
+    /**
+     * Auto-saves an active in-progress match into match_history using a single stable row ID,
+     * keeping the player's history preserved across minimize / app switches without mutating ratings.
+     */
+    suspend fun upsertAutoSavedMatch(
+        existingMatchId: Long?,
+        whiteName: String,
+        blackName: String,
+        whiteRating: Int,
+        blackRating: Int,
+        playerSide: PieceColor?,
+        variant: GameVariant,
+        category: TimeControlCategory,
+        timeControlLabel: String,
+        chess960Position: Int,
+        openingEco: String,
+        openingName: String,
+        movesSan: List<String>,
+        startFen: String,
+        finalFen: String,
+        durationSeconds: Long,
+        pgnText: String
+    ): Long {
+        val insertedId = dao.insertMatch(
+            MatchHistoryEntity(
+                id = existingMatchId ?: 0L,
+                whiteName = whiteName,
+                blackName = blackName,
+                whiteRatingBefore = whiteRating,
+                whiteRatingAfter = whiteRating,
+                blackRatingBefore = blackRating,
+                blackRatingAfter = blackRating,
+                playerSide = playerSide?.name ?: "BOTH",
+                variant = variant.name,
+                category = category.name,
+                timeControlLabel = timeControlLabel,
+                chess960Position = chess960Position,
+                result = GameResult.IN_PROGRESS.name,
+                termination = "Auto-Saved (In Progress)",
+                openingEco = openingEco,
+                openingName = openingName,
+                movesSanCsv = movesSan.joinToString("|"),
+                startFen = startFen,
+                finalFen = finalFen,
+                moveCount = (movesSan.size + 1) / 2,
+                durationSeconds = durationSeconds,
+                accuracyPercent = 0.0,
+                pgnText = pgnText
+            )
+        )
+        return if (existingMatchId != null && existingMatchId > 0L) existingMatchId else insertedId
+    }
+
+    suspend fun deleteMatch(matchId: Long) {
+        val existing = dao.getMatchById(matchId)
+        dao.deleteMatchById(matchId)
+        val ongoing = dao.getOngoingGameOnce()
+        if (ongoing != null && ongoing.autoSavedHistoryId == matchId) {
+            if (existing?.result == GameResult.IN_PROGRESS.name) {
+                dao.clearOngoingGame()
+            } else {
+                dao.upsertOngoingGame(ongoing.copy(autoSavedHistoryId = null))
+            }
+        }
+    }
+
     suspend fun recordPuzzleResult(
         puzzleId: String,
         puzzleTitle: String,
@@ -344,45 +423,121 @@ class ChessRepository(private val dao: ChessDao) {
         systemType: String,
         variant: GameVariant,
         timeControlLabel: String,
-        maxRounds: Int
+        maxRounds: Int,
+        scoringMode: String = if (systemType == "WIN_ADVANCE") "WIN_ADVANCE" else "CLASSIC",
+        simultaneousMode: Boolean = false,
+        multiPlayerSimul: Boolean = false,
+        desiredPlayerCount: Int = 8,
+        customPlayers: List<Pair<String, Int>> = emptyList(),
+        startDelayMinutes: Int = 0,
+        roundIntervalMinutes: Int = 15,
+        includeSelf: Boolean = true
     ): Long {
+        val now = System.currentTimeMillis()
+        val startMs = now + (startDelayMinutes.coerceAtLeast(0) * 60_000L)
+        val safeInterval = roundIntervalMinutes.coerceIn(5, 180)
+        val effectiveSimul = simultaneousMode || multiPlayerSimul
+        val targetCount = desiredPlayerCount.coerceIn(4, 16)
+
+        val profile = dao.getProfileOnce() ?: PlayerProfileEntity()
+        val usedNames = mutableSetOf<String>()
+        val participantsSpec = mutableListOf<TournamentParticipantEntity>()
+
+        if (includeSelf) {
+            usedNames.add(profile.username)
+            participantsSpec.add(
+                TournamentParticipantEntity(
+                    tournamentId = 0L,
+                    playerName = profile.username,
+                    countryCode = profile.countryCode,
+                    rating = if (variant == GameVariant.FISCHER960) profile.fischerRating else profile.rapidRating,
+                    isHuman = true
+                )
+            )
+        }
+
+        for ((rawName, rawElo) in customPlayers) {
+            val clean = rawName.trim().take(24)
+            if (clean.isNotBlank() && usedNames.add(clean) && participantsSpec.size < targetCount) {
+                participantsSpec.add(
+                    TournamentParticipantEntity(
+                        tournamentId = 0L,
+                        playerName = clean,
+                        countryCode = profile.countryCode,
+                        rating = rawElo.coerceIn(600, 2800),
+                        isHuman = false
+                    )
+                )
+            }
+        }
+
+        val roster = dao.observeClubMembers().first().filter { !it.isBanned }
+        for (m in roster) {
+            if (participantsSpec.size >= targetCount) break
+            if (usedNames.add(m.username)) {
+                participantsSpec.add(
+                    TournamentParticipantEntity(
+                        tournamentId = 0L,
+                        playerName = m.username,
+                        countryCode = m.countryCode,
+                        rating = if (variant == GameVariant.FISCHER960) m.fischerRating else m.rapidRating,
+                        isHuman = false
+                    )
+                )
+            }
+        }
+
+        var guestIdx = 1
+        while (participantsSpec.size < targetCount) {
+            val fallbackName = "Club_Player_$guestIdx"
+            guestIdx++
+            if (usedNames.add(fallbackName)) {
+                participantsSpec.add(
+                    TournamentParticipantEntity(
+                        tournamentId = 0L,
+                        playerName = fallbackName,
+                        countryCode = "US",
+                        rating = 1200 + ((guestIdx * 85) % 900),
+                        isHuman = false
+                    )
+                )
+            }
+        }
+
+        val scheduleDesc = buildString {
+            append("${participantsSpec.size} Players · ${maxRounds.coerceIn(2, 9)} Rds")
+            append(" · Every ${safeInterval}m")
+            if (scoringMode == "WIN_ADVANCE") append(" · Win-Based")
+            if (multiPlayerSimul) append(" · Multi-Board Simul")
+            else if (effectiveSimul) append(" · Simultaneous")
+        }
+
         val id = dao.insertTournament(
             TournamentEntity(
                 title = title.trim().ifBlank { "Grandmaster Open" },
                 systemType = systemType,
                 variant = variant.name,
                 timeControlLabel = timeControlLabel,
-                maxRounds = maxRounds.coerceIn(3, 9),
+                maxRounds = maxRounds.coerceIn(2, 9),
                 currentRound = 0,
                 status = "UPCOMING",
-                scheduleText = "Starts on registration",
-                prizeText = "Championship Trophy + 250 XP",
-                isRegistered = true
+                scheduleText = scheduleDesc,
+                prizeText = if (scoringMode == "WIN_ADVANCE") {
+                    "Winner Trophy + 350 XP (3pts/Win)"
+                } else {
+                    "Championship Trophy + 250 XP"
+                },
+                isRegistered = includeSelf,
+                scoringMode = scoringMode,
+                simultaneousMode = effectiveSimul,
+                multiPlayerSimul = multiPlayerSimul,
+                playerCount = participantsSpec.size,
+                startTimeMs = startMs,
+                roundIntervalMinutes = safeInterval
             )
         )
-        val profile = dao.getProfileOnce() ?: PlayerProfileEntity()
-        val roster = dao.observeClubMembers().first().filter { !it.isBanned }.shuffled().take(7)
-        val participants = mutableListOf(
-            TournamentParticipantEntity(
-                tournamentId = id,
-                playerName = profile.username,
-                countryCode = profile.countryCode,
-                rating = if (variant == GameVariant.FISCHER960) profile.fischerRating else profile.rapidRating,
-                isHuman = true
-            )
-        )
-        roster.forEach { m ->
-            participants.add(
-                TournamentParticipantEntity(
-                    tournamentId = id,
-                    playerName = m.username,
-                    countryCode = m.countryCode,
-                    rating = if (variant == GameVariant.FISCHER960) m.fischerRating else m.rapidRating,
-                    isHuman = false
-                )
-            )
-        }
-        dao.insertParticipants(participants)
+
+        dao.insertParticipants(participantsSpec.map { it.copy(tournamentId = id) })
         startOrAdvanceTournamentRound(id)
         return id
     }
@@ -417,39 +572,201 @@ class ChessRepository(private val dao: ChessDao) {
     suspend fun startOrAdvanceTournamentRound(tournamentId: Long) {
         val t = dao.getTournamentById(tournamentId) ?: return
         if (t.currentRound >= t.maxRounds) {
-            dao.updateTournament(t.copy(status = "COMPLETED"))
+            finalizeTournamentCompletion(t)
             return
         }
         val nextRound = t.currentRound + 1
-        val participants = dao.getTournamentParticipantsOnce(tournamentId)
-            .sortedWith(compareByDescending<TournamentParticipantEntity> { it.pointsTimesTwo }.thenByDescending { it.rating })
+        val isWinBased = t.scoringMode == "WIN_ADVANCE" || t.systemType == "WIN_ADVANCE"
+        val participants = dao.getTournamentParticipantsOnce(tournamentId).sortedWith(
+            if (isWinBased) {
+                compareByDescending<TournamentParticipantEntity> { it.wins }
+                    .thenByDescending { it.pointsTimesTwo }
+                    .thenByDescending { it.rating }
+            } else {
+                compareByDescending<TournamentParticipantEntity> { it.pointsTimesTwo }
+                    .thenByDescending { it.rating }
+            }
+        )
         val priorMatches = dao.getTournamentMatchesOnce(tournamentId)
         val pairedHistory = priorMatches.map { setOf(it.whitePlayer, it.blackPlayer) }.toSet()
 
+        val tc = TimeControl.fromLabel(t.timeControlLabel)
+        val initialTimeMs = if (tc.isUntimed) 0L else tc.initialSeconds * 1000L
+        val variant = if (t.variant == GameVariant.FISCHER960.name) GameVariant.FISCHER960 else GameVariant.STANDARD
+        val startFen = if (variant == GameVariant.FISCHER960) {
+            ChessBoard.fischer960(Chess960.randomPositionNumber()).toFen()
+        } else {
+            ChessBoard.STANDARD_FEN
+        }
+        val roundScheduledAtMs = (if (t.startTimeMs > 0L) t.startTimeMs else t.createdAtMs) +
+            ((nextRound - 1) * t.roundIntervalMinutes.coerceAtLeast(5) * 60_000L)
+
         val unpaired = participants.toMutableList()
         val roundMatches = mutableListOf<TournamentMatchEntity>()
-        while (unpaired.size >= 2) {
-            val p1 = unpaired.removeAt(0)
-            val opponentIdx = unpaired.indexOfFirst { p2 -> setOf(p1.playerName, p2.playerName) !in pairedHistory }
-                .let { if (it >= 0) it else 0 }
-            val p2 = unpaired.removeAt(opponentIdx)
-            val whiteFirst = (nextRound + roundMatches.size) % 2 == 0
-            val w = if (whiteFirst) p1 else p2
-            val b = if (whiteFirst) p2 else p1
-            roundMatches.add(
-                TournamentMatchEntity(
-                    tournamentId = tournamentId,
-                    roundNumber = nextRound,
-                    whitePlayer = w.playerName,
-                    blackPlayer = b.playerName,
-                    whiteRating = w.rating,
-                    blackRating = b.rating,
-                    result = "PENDING"
+        val humanPlayer = participants.firstOrNull { it.isHuman }
+
+        if (t.multiPlayerSimul && humanPlayer != null && unpaired.size >= 3) {
+            // Simultaneous Multi-Opponent Simul: pair the human/organizer against multiple opponents on concurrent boards!
+            unpaired.remove(humanPlayer)
+            val simulOpponentsCount = minOf(3, unpaired.size)
+            val usedInSimul = mutableListOf<TournamentParticipantEntity>()
+            repeat(simulOpponentsCount) { idx ->
+                val oppIdx = unpaired.indexOfFirst { p2 -> setOf(humanPlayer.playerName, p2.playerName) !in pairedHistory }
+                    .let { if (it >= 0) it else 0 }
+                val opp = unpaired.removeAt(oppIdx)
+                usedInSimul.add(opp)
+                val whiteFirst = (nextRound + idx) % 2 == 0
+                val w = if (whiteFirst) humanPlayer else opp
+                val b = if (whiteFirst) opp else humanPlayer
+                roundMatches.add(
+                    TournamentMatchEntity(
+                        tournamentId = tournamentId,
+                        roundNumber = nextRound,
+                        whitePlayer = w.playerName,
+                        blackPlayer = b.playerName,
+                        whiteRating = w.rating,
+                        blackRating = b.rating,
+                        result = "PENDING",
+                        tableNumber = idx + 1,
+                        scheduledAtMs = roundScheduledAtMs,
+                        bracketGroup = if (isWinBased && opp.wins >= nextRound - 1) "WINNERS" else "SIMUL",
+                        isHumanTable = true,
+                        boardFen = startFen,
+                        movesSanCsv = "",
+                        whiteTimeMs = initialTimeMs,
+                        blackTimeMs = initialTimeMs
+                    )
                 )
-            )
+            }
+            // Pair remaining non-simul participants on adjacent tables
+            var tableSeq = roundMatches.size + 1
+            while (unpaired.size >= 2) {
+                val p1 = unpaired.removeAt(0)
+                val oppIdx = unpaired.indexOfFirst { p2 -> setOf(p1.playerName, p2.playerName) !in pairedHistory }
+                    .let { if (it >= 0) it else 0 }
+                val p2 = unpaired.removeAt(oppIdx)
+                val whiteFirst = (nextRound + tableSeq) % 2 == 0
+                val w = if (whiteFirst) p1 else p2
+                val b = if (whiteFirst) p2 else p1
+                val bracket = if (isWinBased) {
+                    if (w.losses == 0 && b.losses == 0) "WINNERS" else "CONTENDERS"
+                } else "MAIN"
+                roundMatches.add(
+                    TournamentMatchEntity(
+                        tournamentId = tournamentId,
+                        roundNumber = nextRound,
+                        whitePlayer = w.playerName,
+                        blackPlayer = b.playerName,
+                        whiteRating = w.rating,
+                        blackRating = b.rating,
+                        result = "PENDING",
+                        tableNumber = tableSeq++,
+                        scheduledAtMs = roundScheduledAtMs,
+                        bracketGroup = bracket,
+                        isHumanTable = false,
+                        boardFen = startFen,
+                        movesSanCsv = "",
+                        whiteTimeMs = initialTimeMs,
+                        blackTimeMs = initialTimeMs
+                    )
+                )
+            }
+        } else {
+            var tableSeq = 1
+            while (unpaired.size >= 2) {
+                val p1 = unpaired.removeAt(0)
+                val opponentIdx = unpaired.indexOfFirst { p2 -> setOf(p1.playerName, p2.playerName) !in pairedHistory }
+                    .let { if (it >= 0) it else 0 }
+                val p2 = unpaired.removeAt(opponentIdx)
+                val whiteFirst = (nextRound + tableSeq) % 2 == 0
+                val w = if (whiteFirst) p1 else p2
+                val b = if (whiteFirst) p2 else p1
+                val bracket = if (isWinBased) {
+                    if (w.losses == 0 && b.losses == 0) "WINNERS" else "CONTENDERS"
+                } else "MAIN"
+                roundMatches.add(
+                    TournamentMatchEntity(
+                        tournamentId = tournamentId,
+                        roundNumber = nextRound,
+                        whitePlayer = w.playerName,
+                        blackPlayer = b.playerName,
+                        whiteRating = w.rating,
+                        blackRating = b.rating,
+                        result = "PENDING",
+                        tableNumber = tableSeq++,
+                        scheduledAtMs = roundScheduledAtMs,
+                        bracketGroup = bracket,
+                        isHumanTable = w.isHuman || b.isHuman,
+                        boardFen = startFen,
+                        movesSanCsv = "",
+                        whiteTimeMs = initialTimeMs,
+                        blackTimeMs = initialTimeMs
+                    )
+                )
+            }
         }
+
         dao.insertTournamentMatches(roundMatches)
         dao.updateTournament(t.copy(currentRound = nextRound, status = "ACTIVE"))
+    }
+
+    suspend fun getTournamentMatchById(matchId: Long): TournamentMatchEntity? =
+        dao.getTournamentMatchById(matchId)
+
+    suspend fun saveTournamentMatchProgress(
+        tournamentMatchId: Long,
+        boardFen: String,
+        movesSan: List<String>,
+        whiteTimeMs: Long,
+        blackTimeMs: Long
+    ) {
+        val m = dao.getTournamentMatchById(tournamentMatchId) ?: return
+        if (m.result != "PENDING") return
+        dao.updateTournamentMatch(
+            m.copy(
+                boardFen = boardFen,
+                movesSanCsv = movesSan.joinToString("|"),
+                whiteTimeMs = whiteTimeMs.coerceAtLeast(0L),
+                blackTimeMs = blackTimeMs.coerceAtLeast(0L)
+            )
+        )
+    }
+
+    suspend fun resolveTournamentTableAsOrganizer(
+        tournamentId: Long,
+        matchId: Long,
+        forcedResult: GameResult? = null
+    ) {
+        val t = dao.getTournamentById(tournamentId) ?: return
+        val m = dao.getTournamentMatchById(matchId) ?: return
+        if (m.result != "PENDING") return
+        val finalRes = (forcedResult ?: simulateMatchOutcome(m.whiteRating, m.blackRating)).name
+        applySingleMatchResult(t, m, finalRes, m.matchHistoryId)
+
+        val roundMatches = dao.getTournamentMatchesOnce(tournamentId).filter { it.roundNumber == t.currentRound }
+        if (roundMatches.all { it.result != "PENDING" }) {
+            if (t.currentRound >= t.maxRounds) {
+                finalizeTournamentCompletion(t)
+            } else {
+                startOrAdvanceTournamentRound(tournamentId)
+            }
+        }
+    }
+
+    suspend fun resolveAllPendingTablesAndAdvance(tournamentId: Long) {
+        val t = dao.getTournamentById(tournamentId) ?: return
+        val roundMatches = dao.getTournamentMatchesOnce(tournamentId).filter { it.roundNumber == t.currentRound }
+        for (m in roundMatches) {
+            if (m.result == "PENDING") {
+                val res = simulateMatchOutcome(m.whiteRating, m.blackRating).name
+                applySingleMatchResult(t, m, res, m.matchHistoryId)
+            }
+        }
+        if (t.currentRound >= t.maxRounds) {
+            finalizeTournamentCompletion(t)
+        } else {
+            startOrAdvanceTournamentRound(tournamentId)
+        }
     }
 
     suspend fun completeTournamentMatchAndSimulateRound(
@@ -459,85 +776,125 @@ class ChessRepository(private val dao: ChessDao) {
         matchHistoryId: Long?
     ) {
         val t = dao.getTournamentById(tournamentId) ?: return
-        val matches = dao.getTournamentMatchesOnce(tournamentId).filter { it.roundNumber == t.currentRound }
-        val participants = dao.getTournamentParticipantsOnce(tournamentId).associateBy { it.playerName }.toMutableMap()
+        val allRoundMatches = dao.getTournamentMatchesOnce(tournamentId).filter { it.roundNumber == t.currentRound }
+        val targetMatch = allRoundMatches.firstOrNull { it.id == humanMatchId }
 
-        for (m in matches) {
-            if (m.result != "PENDING") continue
-            val finalRes = if (m.id == humanMatchId) {
-                humanResult.name
-            } else {
-                // Rating-weighted realistic resolution for concurrent AI pairings in the same round
-                val diff = (m.whiteRating - m.blackRating).toDouble()
-                val expectedWhite = 1.0 / (1.0 + Math.pow(10.0, -diff / 400.0))
-                val roll = Math.random()
-                when {
-                    roll < expectedWhite * 0.78 -> GameResult.WHITE_WIN.name
-                    roll < expectedWhite * 0.78 + 0.22 -> GameResult.DRAW.name
-                    else -> GameResult.BLACK_WIN.name
+        if (targetMatch != null && targetMatch.result == "PENDING") {
+            applySingleMatchResult(t, targetMatch, humanResult.name, matchHistoryId)
+        }
+
+        // In standard non-simultaneous mode, resolve concurrent AI tables right away.
+        // In simultaneous mode, leave non-finished tables open for concurrent play/organizing unless none remain!
+        val updatedRoundMatches = dao.getTournamentMatchesOnce(tournamentId).filter { it.roundNumber == t.currentRound }
+        if (!t.simultaneousMode) {
+            for (m in updatedRoundMatches) {
+                if (m.result == "PENDING" && !m.isHumanTable) {
+                    applySingleMatchResult(t, m, simulateMatchOutcome(m.whiteRating, m.blackRating).name, m.matchHistoryId)
                 }
-            }
-            dao.updateTournamentMatch(
-                m.copy(
-                    result = finalRes,
-                    matchHistoryId = if (m.id == humanMatchId) matchHistoryId else m.matchHistoryId
-                )
-            )
-            val w = participants[m.whitePlayer]
-            val b = participants[m.blackPlayer]
-            if (w != null && b != null) {
-                val (wPts, bPts) = when (finalRes) {
-                    GameResult.WHITE_WIN.name -> 2 to 0
-                    GameResult.BLACK_WIN.name -> 0 to 2
-                    else -> 1 to 1
-                }
-                val streakBonusW = if (t.systemType == "ARENA" && wPts == 2 && w.streak >= 2) 1 else 0
-                val streakBonusB = if (t.systemType == "ARENA" && bPts == 2 && b.streak >= 2) 1 else 0
-                participants[w.playerName] = w.copy(
-                    pointsTimesTwo = w.pointsTimesTwo + wPts + streakBonusW,
-                    wins = w.wins + if (wPts == 2) 1 else 0,
-                    draws = w.draws + if (wPts == 1) 1 else 0,
-                    losses = w.losses + if (wPts == 0) 1 else 0,
-                    streak = if (wPts == 2) w.streak + 1 else 0
-                )
-                participants[b.playerName] = b.copy(
-                    pointsTimesTwo = b.pointsTimesTwo + bPts + streakBonusB,
-                    wins = b.wins + if (bPts == 2) 1 else 0,
-                    draws = b.draws + if (bPts == 1) 1 else 0,
-                    losses = b.losses + if (bPts == 0) 1 else 0,
-                    streak = if (bPts == 2) b.streak + 1 else 0
-                )
             }
         }
 
-        // Recompute Buchholz tiebreaks
-        val allTournamentMatches = dao.getTournamentMatchesOnce(tournamentId)
+        val remainingPending = dao.getTournamentMatchesOnce(tournamentId)
+            .filter { it.roundNumber == t.currentRound && it.result == "PENDING" }
+        if (remainingPending.isEmpty()) {
+            if (t.currentRound >= t.maxRounds) {
+                finalizeTournamentCompletion(t)
+            } else {
+                startOrAdvanceTournamentRound(tournamentId)
+            }
+        }
+    }
+
+    private fun simulateMatchOutcome(whiteRating: Int, blackRating: Int): GameResult {
+        val diff = (whiteRating - blackRating).toDouble()
+        val expectedWhite = 1.0 / (1.0 + Math.pow(10.0, -diff / 400.0))
+        val roll = Math.random()
+        return when {
+            roll < expectedWhite * 0.78 -> GameResult.WHITE_WIN
+            roll < expectedWhite * 0.78 + 0.22 -> GameResult.DRAW
+            else -> GameResult.BLACK_WIN
+        }
+    }
+
+    private suspend fun applySingleMatchResult(
+        t: TournamentEntity,
+        m: TournamentMatchEntity,
+        finalRes: String,
+        matchHistoryId: Long?
+    ) {
+        dao.updateTournamentMatch(
+            m.copy(
+                result = finalRes,
+                matchHistoryId = matchHistoryId ?: m.matchHistoryId
+            )
+        )
+        val participants = dao.getTournamentParticipantsOnce(t.id).associateBy { it.playerName }.toMutableMap()
+        val isWinAdvance = t.scoringMode == "WIN_ADVANCE" || t.systemType == "WIN_ADVANCE"
+        val w = participants[m.whitePlayer]
+        val b = participants[m.blackPlayer]
+        if (w != null && b != null) {
+            val (wPts, bPts) = when (finalRes) {
+                GameResult.WHITE_WIN.name -> if (isWinAdvance) 6 to 0 else 2 to 0
+                GameResult.BLACK_WIN.name -> if (isWinAdvance) 0 to 6 else 0 to 2
+                else -> if (isWinAdvance) 2 to 2 else 1 to 1
+            }
+            val wWon = finalRes == GameResult.WHITE_WIN.name
+            val bWon = finalRes == GameResult.BLACK_WIN.name
+            val isDraw = finalRes == GameResult.DRAW.name
+            val streakBonusW = if (t.systemType == "ARENA" && wWon && w.streak >= 2) 1 else 0
+            val streakBonusB = if (t.systemType == "ARENA" && bWon && b.streak >= 2) 1 else 0
+
+            participants[w.playerName] = w.copy(
+                pointsTimesTwo = w.pointsTimesTwo + wPts + streakBonusW,
+                wins = w.wins + if (wWon) 1 else 0,
+                draws = w.draws + if (isDraw) 1 else 0,
+                losses = w.losses + if (bWon) 1 else 0,
+                streak = if (wWon) w.streak + 1 else 0
+            )
+            participants[b.playerName] = b.copy(
+                pointsTimesTwo = b.pointsTimesTwo + bPts + streakBonusB,
+                wins = b.wins + if (bWon) 1 else 0,
+                draws = b.draws + if (isDraw) 1 else 0,
+                losses = b.losses + if (wWon) 1 else 0,
+                streak = if (bWon) b.streak + 1 else 0
+            )
+        }
+
+        val allTournamentMatches = dao.getTournamentMatchesOnce(t.id)
         for ((name, p) in participants) {
-            val opponents = allTournamentMatches.filter { it.whitePlayer == name || it.blackPlayer == name }
+            val opponents = allTournamentMatches
+                .filter { it.result != "PENDING" && (it.whitePlayer == name || it.blackPlayer == name) }
                 .map { if (it.whitePlayer == name) it.blackPlayer else it.whitePlayer }
             val buchholz = opponents.sumOf { opp -> participants[opp]?.pointsTimesTwo ?: 0 }
             dao.updateParticipant(p.copy(buchholzTimesTwo = buchholz))
         }
+    }
 
-        if (t.currentRound >= t.maxRounds) {
-            dao.updateTournament(t.copy(status = "COMPLETED"))
-            val sorted = participants.values.sortedWith(
+    private suspend fun finalizeTournamentCompletion(t: TournamentEntity) {
+        if (t.status == "COMPLETED") return
+        dao.updateTournament(t.copy(status = "COMPLETED"))
+        val isWinBased = t.scoringMode == "WIN_ADVANCE" || t.systemType == "WIN_ADVANCE"
+        val participants = dao.getTournamentParticipantsOnce(t.id)
+        val sorted = participants.sortedWith(
+            if (isWinBased) {
+                compareByDescending<TournamentParticipantEntity> { it.wins }
+                    .thenByDescending { it.pointsTimesTwo }
+                    .thenByDescending { it.buchholzTimesTwo }
+            } else {
                 compareByDescending<TournamentParticipantEntity> { it.pointsTimesTwo }
                     .thenByDescending { it.buchholzTimesTwo }
-            )
-            val profile = dao.getProfileOnce()
-            if (profile != null) {
-                val won = sorted.firstOrNull()?.isHuman == true
-                dao.upsertProfile(
-                    profile.copy(
-                        tournamentsPlayed = profile.tournamentsPlayed + 1,
-                        tournamentWins = profile.tournamentWins + if (won) 1 else 0,
-                        xp = profile.xp + if (won) 250 else 80
-                    )
-                )
             }
-        } else {
-            startOrAdvanceTournamentRound(tournamentId)
+        )
+        val profile = dao.getProfileOnce()
+        if (profile != null) {
+            val won = sorted.firstOrNull()?.isHuman == true
+            dao.upsertProfile(
+                profile.copy(
+                    tournamentsPlayed = profile.tournamentsPlayed + 1,
+                    tournamentWins = profile.tournamentWins + if (won) 1 else 0,
+                    xp = profile.xp + if (won) 250 else 80
+                )
+            )
         }
     }
 
@@ -607,6 +964,7 @@ class ChessRepository(private val dao: ChessDao) {
     )
 
     private suspend fun seedDefaultTournaments() {
+        val now = System.currentTimeMillis()
         val t1 = dao.insertTournament(
             TournamentEntity(
                 title = "World Rapid Swiss Cup",
@@ -616,12 +974,38 @@ class ChessRepository(private val dao: ChessDao) {
                 maxRounds = 5,
                 currentRound = 0,
                 status = "UPCOMING",
-                scheduleText = "5 Rounds · Swiss System",
+                scheduleText = "8 Players · 5 Rounds · Every 20m",
                 prizeText = "Gold Crown + 250 XP",
-                isRegistered = false
+                isRegistered = false,
+                scoringMode = "CLASSIC",
+                simultaneousMode = false,
+                multiPlayerSimul = false,
+                playerCount = 8,
+                startTimeMs = now,
+                roundIntervalMinutes = 20
             )
         )
         val t2 = dao.insertTournament(
+            TournamentEntity(
+                title = "Win-Advance Multi-Table Simul Cup",
+                systemType = "WIN_ADVANCE",
+                variant = GameVariant.STANDARD.name,
+                timeControlLabel = "5+0",
+                maxRounds = 4,
+                currentRound = 0,
+                status = "UPCOMING",
+                scheduleText = "8 Players · Win-Based (3pts) · Multi-Table Simul",
+                prizeText = "Champion Crest + 350 XP",
+                isRegistered = false,
+                scoringMode = "WIN_ADVANCE",
+                simultaneousMode = true,
+                multiPlayerSimul = true,
+                playerCount = 8,
+                startTimeMs = now,
+                roundIntervalMinutes = 15
+            )
+        )
+        val t3 = dao.insertTournament(
             TournamentEntity(
                 title = "Fischer960 Blitz Arena",
                 systemType = "ARENA",
@@ -630,9 +1014,15 @@ class ChessRepository(private val dao: ChessDao) {
                 maxRounds = 5,
                 currentRound = 0,
                 status = "UPCOMING",
-                scheduleText = "5 Rounds · Arena Streak Scoring",
+                scheduleText = "8 Players · 5 Rounds · Arena Streak",
                 prizeText = "960 Master Badge + 300 XP",
-                isRegistered = false
+                isRegistered = false,
+                scoringMode = "CLASSIC",
+                simultaneousMode = true,
+                multiPlayerSimul = false,
+                playerCount = 8,
+                startTimeMs = now,
+                roundIntervalMinutes = 10
             )
         )
         val roster = dao.observeClubMembers().first()
@@ -647,9 +1037,19 @@ class ChessRepository(private val dao: ChessDao) {
             }
         )
         dao.insertParticipants(
-            roster.drop(2).take(7).map { m ->
+            roster.drop(1).take(7).map { m ->
                 TournamentParticipantEntity(
                     tournamentId = t2,
+                    playerName = m.username,
+                    countryCode = m.countryCode,
+                    rating = m.blitzRating
+                )
+            }
+        )
+        dao.insertParticipants(
+            roster.drop(2).take(7).map { m ->
+                TournamentParticipantEntity(
+                    tournamentId = t3,
                     playerName = m.username,
                     countryCode = m.countryCode,
                     rating = m.fischerRating

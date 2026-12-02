@@ -33,6 +33,9 @@ interface ChessDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMatch(match: MatchHistoryEntity): Long
 
+    @Query("DELETE FROM match_history WHERE id = :matchId")
+    suspend fun deleteMatchById(matchId: Long)
+
     // Rating Snapshots
     @Query("SELECT * FROM rating_snapshots ORDER BY timestampMs ASC")
     fun observeRatingSnapshots(): Flow<List<RatingSnapshotEntity>>
@@ -78,11 +81,14 @@ interface ChessDao {
     @Query("DELETE FROM tournament_participants WHERE tournamentId = :tournamentId AND isHuman = 1")
     suspend fun removeHumanParticipant(tournamentId: Long)
 
-    @Query("SELECT * FROM tournament_matches WHERE tournamentId = :tournamentId ORDER BY roundNumber DESC, id ASC")
+    @Query("SELECT * FROM tournament_matches WHERE tournamentId = :tournamentId ORDER BY roundNumber ASC, tableNumber ASC, id ASC")
     fun observeTournamentMatches(tournamentId: Long): Flow<List<TournamentMatchEntity>>
 
-    @Query("SELECT * FROM tournament_matches WHERE tournamentId = :tournamentId")
+    @Query("SELECT * FROM tournament_matches WHERE tournamentId = :tournamentId ORDER BY roundNumber ASC, tableNumber ASC, id ASC")
     suspend fun getTournamentMatchesOnce(tournamentId: Long): List<TournamentMatchEntity>
+
+    @Query("SELECT * FROM tournament_matches WHERE id = :matchId")
+    suspend fun getTournamentMatchById(matchId: Long): TournamentMatchEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTournamentMatches(matches: List<TournamentMatchEntity>)
@@ -122,4 +128,14 @@ interface ChessDao {
 
     @Query("DELETE FROM announcements WHERE id = :id")
     suspend fun deleteAnnouncement(id: Long)
+
+    // Ongoing Active Game Checkpoint
+    @Query("SELECT * FROM ongoing_game WHERE id = 1")
+    suspend fun getOngoingGameOnce(): OngoingGameEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOngoingGame(game: OngoingGameEntity)
+
+    @Query("DELETE FROM ongoing_game WHERE id = 1")
+    suspend fun clearOngoingGame()
 }

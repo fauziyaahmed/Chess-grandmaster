@@ -81,11 +81,12 @@ fun PuzzlesScreen(
     val state by puzzleViewModel.state.collectAsStateWithLifecycle()
     var subTab by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(settings.soundEnabled, settings.soundVolume, settings.soundPack) {
+    LaunchedEffect(settings.soundEnabled, settings.soundVolume, settings.soundPack, settings.vibrationEnabled) {
         puzzleViewModel.syncSound(
             enabled = settings.soundEnabled,
             volume = settings.soundVolume,
-            pack = settings.soundPack
+            pack = settings.soundPack,
+            vibration = settings.vibrationEnabled
         )
     }
 

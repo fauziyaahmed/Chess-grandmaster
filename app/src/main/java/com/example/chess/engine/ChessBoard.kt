@@ -670,6 +670,87 @@ class ChessBoard private constructor(
         fun fischer960(positionNumber: Int): ChessBoard =
             fromFen(Chess960.startingFen(positionNumber), GameVariant.FISCHER960, positionNumber)
 
+        data class FenValidationResult(
+            val isValid: Boolean,
+            val board: ChessBoard? = null,
+            val normalizedFen: String = "",
+            val errorMessage: String? = null
+        )
+
+        fun validateAndParseFen(
+            rawFen: String,
+            variant: GameVariant = GameVariant.STANDARD,
+            chess960Position: Int = Chess960.STANDARD_POSITION_NUMBER
+        ): FenValidationResult {
+            val cleaned = rawFen.trim()
+            if (cleaned.isEmpty()) {
+                return FenValidationResult(false, errorMessage = "Enter or paste a FEN string.")
+            }
+            val parts = cleaned.split(Regex("\\s+"))
+            if (parts.size < 4) {
+                return FenValidationResult(
+                    false,
+                    errorMessage = "FEN must include at least 4 fields (pieces, turn, castling, en passant)."
+                )
+            }
+            val ranks = parts[0].split('/')
+            if (ranks.size != 8) {
+                return FenValidationResult(false, errorMessage = "Board layout must have 8 ranks separated by '/'.")
+            }
+
+            var whiteKings = 0
+            var blackKings = 0
+            for ((idx, rankStr) in ranks.withIndex()) {
+                var fileCount = 0
+                for (ch in rankStr) {
+                    if (ch in '1'..'8') {
+                        fileCount += ch - '0'
+                    } else {
+                        val p = Piece.fromFenChar(ch)
+                            ?: return FenValidationResult(
+                                false,
+                                errorMessage = "Invalid piece character '$ch' on rank ${8 - idx}."
+                            )
+                        if (p.type == PieceType.KING) {
+                            if (p.color == PieceColor.WHITE) whiteKings++ else blackKings++
+                        }
+                        fileCount++
+                    }
+                }
+                if (fileCount != 8) {
+                    return FenValidationResult(
+                        false,
+                        errorMessage = "Rank ${8 - idx} has $fileCount squares instead of 8."
+                    )
+                }
+            }
+            if (whiteKings != 1 || blackKings != 1) {
+                return FenValidationResult(
+                    false,
+                    errorMessage = "Position must contain exactly 1 White King and 1 Black King."
+                )
+            }
+            val turnToken = parts[1].lowercase()
+            if (turnToken != "w" && turnToken != "b") {
+                return FenValidationResult(false, errorMessage = "Active side must be 'w' or 'b'.")
+            }
+            val epToken = parts[3]
+            if (epToken != "-" && Square.fromAlgebraic(epToken) !in 0..63) {
+                return FenValidationResult(false, errorMessage = "Invalid en-passant square '$epToken'.")
+            }
+
+            return try {
+                val parsed = fromFen(cleaned, variant, chess960Position)
+                FenValidationResult(
+                    isValid = true,
+                    board = parsed,
+                    normalizedFen = parsed.toFen()
+                )
+            } catch (e: Exception) {
+                FenValidationResult(false, errorMessage = e.message ?: "Unable to parse FEN.")
+            }
+        }
+
         fun fromFen(
             fen: String,
             variant: GameVariant = GameVariant.STANDARD,

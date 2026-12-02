@@ -95,7 +95,7 @@ fun TimeControlPickerSection(
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = "${activeTc.label} · ${activeTc.category.displayName}",
+                    text = if (activeTc.isUntimed) "Untimed · ∞" else "${activeTc.label} · ${activeTc.category.displayName}",
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                     color = EmeraldPrimary,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -109,6 +109,14 @@ fun TimeControlPickerSection(
         ) {
             item {
                 FilterChip(
+                    selected = !useCustomTime && selectedPreset.isUntimed,
+                    onClick = { onSelectPreset(TimeControl.UNTIMED) },
+                    label = { Text("∞ Untimed") },
+                    modifier = Modifier.testTag("untimed_time_chip")
+                )
+            }
+            item {
+                FilterChip(
                     selected = useCustomTime,
                     onClick = onSelectCustomMode,
                     label = { Text("Custom") },
@@ -117,7 +125,7 @@ fun TimeControlPickerSection(
             }
             items(TimeControl.PRESETS) { tc ->
                 FilterChip(
-                    selected = !useCustomTime && selectedPreset.label == tc.label,
+                    selected = !useCustomTime && !selectedPreset.isUntimed && selectedPreset.label == tc.label,
                     onClick = { onSelectPreset(tc) },
                     label = { Text("${tc.label} ${tc.category.displayName}") }
                 )

@@ -1,9 +1,16 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,11 +40,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -50,13 +60,17 @@ import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -91,6 +105,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -116,6 +131,7 @@ import com.example.ui.components.CountryFlag
 import com.example.ui.components.EvaluationBar
 import com.example.ui.components.InteractiveMoveHistoryCard
 import com.example.ui.components.LogicalEvalFlowGraph
+import com.example.ui.components.OpeningExplorerCard
 import com.example.ui.components.PromotionPickerDialog
 import com.example.ui.components.TimeControlPickerSection
 import com.example.ui.theme.BestGreen
@@ -147,10 +163,15 @@ fun PlayScreen(
     onOpenThemeStudio: () -> Unit = {},
     onOpenBluetoothLobby: () -> Unit = {},
     onToggleCoachVoice: (Boolean) -> Unit = {},
+    onToggleSound: (Boolean) -> Unit = {},
+    onToggleVibration: (Boolean) -> Unit = {},
     onSaveTimeControlPreference: (Boolean, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     onSetCoachDavidDefault: (Boolean) -> Unit = {},
     playerRapidRating: Int = 1200,
-    onRenamePlayer: (String) -> Unit = {}
+    playerProfile: com.example.data.local.PlayerProfileEntity? = null,
+    onAdjustUserRating: (String, Int) -> Unit = { _, _ -> },
+    onRenamePlayer: (String) -> Unit = {},
+    onOpenTimerSheet: () -> Unit = {}
 ) {
     val state by gameViewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -160,20 +181,58 @@ fun PlayScreen(
     var showResignConfirm by remember { mutableStateOf(false) }
     var showConditionalSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showQuickSkillDialog by remember { mutableStateOf(false) }
+    var showQuickRatingDialog by remember { mutableStateOf(false) }
+
+    val activeFormatKey = if (state.config.variant == GameVariant.FISCHER960) {
+        "FISCHER960"
+    } else {
+        state.config.timeControl.category.name
+    }
+    val activeUserRating = remember(playerRapidRating, playerProfile, activeFormatKey) {
+        when {
+            playerProfile == null -> playerRapidRating
+            activeFormatKey == "BULLET" -> playerProfile.bulletRating
+            activeFormatKey == "BLITZ" -> playerProfile.blitzRating
+            activeFormatKey == "RAPID" -> playerProfile.rapidRating
+            activeFormatKey == "CLASSICAL" -> playerProfile.classicalRating
+            else -> playerProfile.fischerRating
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(
         settings.soundEnabled,
         settings.soundVolume,
         settings.soundPack,
         settings.autoPromoteQueen,
-        settings.coachVoiceEnabled
+        settings.coachVoiceEnabled,
+        settings.vibrationEnabled,
+        settings.backgroundNotificationsEnabled
     ) {
         gameViewModel.syncPreferences(
             sound = settings.soundEnabled,
             autoQueen = settings.autoPromoteQueen,
             voiceEnabled = settings.coachVoiceEnabled,
             volume = settings.soundVolume,
-            pack = settings.soundPack
+            pack = settings.soundPack,
+            vibration = settings.vibrationEnabled,
+            notificationsEnabled = settings.backgroundNotificationsEnabled
         )
     }
 
@@ -205,6 +264,8 @@ fun PlayScreen(
                         isHumanPlayer = topIsHuman,
                         rating = if (state.flipped) state.whiteRating else state.blackRating,
                         timeMs = if (state.flipped) state.whiteTimeMs else state.blackTimeMs,
+                        isUntimed = state.config.timeControl.isUntimed,
+                        isClockPaused = state.isClockPaused,
                         isActiveTurn = state.result == GameResult.IN_PROGRESS && !state.isReviewingHistory &&
                             displayedBoard.sideToMove == topSideColor,
                         capturedPieces = if (state.flipped) materialInfo.capturedByWhite else materialInfo.capturedByBlack,
@@ -215,38 +276,53 @@ fun PlayScreen(
                         modifier = Modifier.testTag("player_banner_top")
                     )
                     Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(settings.boardScale).height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier.fillMaxWidth(settings.boardScale).height(IntrinsicSize.Min)
                     ) {
-                        if (state.isLiveAnalysisEnabled) {
-                            EvaluationBar(
-                                centipawnsWhite = state.liveEval?.centipawnsWhite ?: 0,
-                                mateIn = state.liveEval?.mateIn,
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (state.isLiveAnalysisEnabled) {
+                                EvaluationBar(
+                                    centipawnsWhite = state.liveEval?.centipawnsWhite ?: 0,
+                                    mateIn = state.liveEval?.mateIn,
+                                    flipped = state.flipped,
+                                    modifier = Modifier.width(14.dp).fillMaxHeight().testTag("play_live_eval_bar")
+                                )
+                            }
+                            ChessBoardView(
+                                board = displayedBoard,
+                                boardTheme = settings.boardTheme,
+                                pieceStyle = settings.pieceStyle,
                                 flipped = state.flipped,
-                                modifier = Modifier.width(14.dp).fillMaxHeight().testTag("play_live_eval_bar")
+                                showCoordinates = settings.showCoordinates,
+                                selectedSquare = if (state.isReviewingHistory) null else state.selectedSquare,
+                                legalMovesForSelected = if (state.isReviewingHistory) emptyList() else state.legalMovesForSelected,
+                                lastMoveFrom = state.displayedLastMoveFrom,
+                                lastMoveTo = state.displayedLastMoveTo,
+                                bestMoveFrom = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowFrom else null,
+                                bestMoveTo = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowTo else null,
+                                castleGuides = if (state.isReviewingHistory) emptyList() else state.castleGuides,
+                                boardPattern = settings.boardPattern,
+                                interactive = state.result == GameResult.IN_PROGRESS && !state.isClockPaused,
+                                hidePiecesForBlindfold = state.blindfoldHidePieces,
+                                onSquareTapped = gameViewModel::onSquareTapped,
+                                onPieceDraggedMove = gameViewModel::movePiece,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        ChessBoardView(
-                            board = displayedBoard,
-                            boardTheme = settings.boardTheme,
-                            pieceStyle = settings.pieceStyle,
-                            flipped = state.flipped,
-                            showCoordinates = settings.showCoordinates,
-                            selectedSquare = if (state.isReviewingHistory) null else state.selectedSquare,
-                            legalMovesForSelected = if (state.isReviewingHistory) emptyList() else state.legalMovesForSelected,
-                            lastMoveFrom = state.displayedLastMoveFrom,
-                            lastMoveTo = state.displayedLastMoveTo,
-                            bestMoveFrom = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowFrom else null,
-                            bestMoveTo = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowTo else null,
-                            castleGuides = if (state.isReviewingHistory) emptyList() else state.castleGuides,
-                            boardPattern = settings.boardPattern,
-                            interactive = state.result == GameResult.IN_PROGRESS,
-                            hidePiecesForBlindfold = state.blindfoldHidePieces,
-                            onSquareTapped = gameViewModel::onSquareTapped,
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (state.result == GameResult.IN_PROGRESS && state.isClockPaused) {
+                            BoardPauseOverlay(
+                                state = state,
+                                onResume = gameViewModel::toggleClockPaused,
+                                onSave = gameViewModel::saveGameToHistoryNow,
+                                onRestart = { gameViewModel.startNewGame(state.config) },
+                                onResign = { showResignConfirm = true },
+                                modifier = Modifier.matchParentSize()
+                            )
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                     PlayerBannerRow(
@@ -255,6 +331,8 @@ fun PlayScreen(
                         isHumanPlayer = bottomIsHuman,
                         rating = if (state.flipped) state.blackRating else state.whiteRating,
                         timeMs = if (state.flipped) state.blackTimeMs else state.whiteTimeMs,
+                        isUntimed = state.config.timeControl.isUntimed,
+                        isClockPaused = state.isClockPaused,
                         isActiveTurn = state.result == GameResult.IN_PROGRESS && !state.isReviewingHistory &&
                             displayedBoard.sideToMove == bottomSideColor,
                         capturedPieces = if (state.flipped) materialInfo.capturedByBlack else materialInfo.capturedByWhite,
@@ -263,6 +341,21 @@ fun PlayScreen(
                         settings = settings,
                         onEditName = if (bottomIsHuman) ({ showRenameDialog = true }) else null,
                         modifier = Modifier.testTag("player_banner_bottom")
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    GameControlsBar(
+                        state = state,
+                        onResign = { showResignConfirm = true },
+                        onDraw = gameViewModel::offerDraw,
+                        onTogglePause = gameViewModel::toggleClockPaused,
+                        onTakeback = gameViewModel::requestTakeback,
+                        onConditional = { showConditionalSheet = true },
+                        onToggleAnalysis = gameViewModel::toggleLiveAnalysis,
+                        onToggleExplorer = gameViewModel::toggleOpeningExplorer,
+                        onFlip = gameViewModel::flipBoard,
+                        onChat = { showChatSheet = true },
+                        onSaveNow = gameViewModel::saveGameToHistoryNow,
+                        onRematch = { gameViewModel.startNewGame(state.config) }
                     )
                 }
 
@@ -282,11 +375,27 @@ fun PlayScreen(
                     )
                     MatchInfoPillsBar(
                         state = state,
+                        activeFormatKey = activeFormatKey,
+                        userFormatRating = activeUserRating,
+                        soundEnabled = settings.soundEnabled,
+                        vibrationEnabled = settings.vibrationEnabled,
+                        onToggleSound = { onToggleSound(!settings.soundEnabled) },
+                        onToggleVibration = { onToggleVibration(!settings.vibrationEnabled) },
+                        onOpenSkillDialog = { showQuickSkillDialog = true },
+                        onOpenUserRatingDialog = { showQuickRatingDialog = true },
                         onToggleCastleGuide = gameViewModel::toggleCastleGuide,
                         onOpenBluetoothLobby = onOpenBluetoothLobby,
                         onRespondDrawOffer = gameViewModel::respondToDrawOffer,
                         onOpenConditional = { showConditionalSheet = true }
                     )
+                    if (state.result == GameResult.IN_PROGRESS) {
+                        TimerControlsBar(
+                            state = state,
+                            onTogglePause = gameViewModel::toggleClockPaused,
+                            onAddBonus15s = { gameViewModel.addBonusClockSeconds(15L) },
+                            onOpenOtbClock = onOpenTimerSheet
+                        )
+                    }
                     AnimatedVisibility(visible = state.config.isBlindMode) {
                         BlindChessPanel(
                             board = displayedBoard,
@@ -313,22 +422,16 @@ fun PlayScreen(
                         displayedPly = state.displayedPly,
                         onJumpToPly = gameViewModel::jumpToMovePly
                     )
-                    GameControlsBar(
-                        state = state,
-                        onResign = { showResignConfirm = true },
-                        onDraw = gameViewModel::offerDraw,
-                        onTakeback = gameViewModel::requestTakeback,
-                        onConditional = { showConditionalSheet = true },
-                        onToggleAnalysis = gameViewModel::toggleLiveAnalysis,
-                        onFlip = gameViewModel::flipBoard,
-                        onChat = { showChatSheet = true },
-                        onSaveNow = gameViewModel::saveGameToHistoryNow,
-                        onRematch = { gameViewModel.startNewGame(state.config) }
-                    )
                     AnimatedVisibility(visible = state.isLiveAnalysisEnabled) {
                         LivePlayAnalysisCard(
                             state = state,
                             onSelectPly = gameViewModel::jumpToMovePly
+                        )
+                    }
+                    AnimatedVisibility(visible = state.showOpeningExplorer) {
+                        OpeningExplorerCard(
+                            explorer = state.openingExplorerPosition,
+                            onPlayMove = gameViewModel::playExplorerMoveInGame
                         )
                     }
                     AnimatedVisibility(visible = state.config.coachDavidEnabled) {
@@ -341,6 +444,7 @@ fun PlayScreen(
                                 else gameViewModel.speakCurrentCoachMessage()
                             },
                             onUndoMistake = gameViewModel::undoMistakeAndRetry,
+                            onPlayBestMove = { gameViewModel.playCoachBestMove() },
                             onQuery = gameViewModel::askCoachDavid,
                             onHideArrow = gameViewModel::hideCoachArrow,
                             onDisableCoach = gameViewModel::toggleCoachDavid
@@ -376,11 +480,28 @@ fun PlayScreen(
 
                 MatchInfoPillsBar(
                     state = state,
+                    activeFormatKey = activeFormatKey,
+                    userFormatRating = activeUserRating,
+                    soundEnabled = settings.soundEnabled,
+                    vibrationEnabled = settings.vibrationEnabled,
+                    onToggleSound = { onToggleSound(!settings.soundEnabled) },
+                    onToggleVibration = { onToggleVibration(!settings.vibrationEnabled) },
+                    onOpenSkillDialog = { showQuickSkillDialog = true },
+                    onOpenUserRatingDialog = { showQuickRatingDialog = true },
                     onToggleCastleGuide = gameViewModel::toggleCastleGuide,
                     onOpenBluetoothLobby = onOpenBluetoothLobby,
                     onRespondDrawOffer = gameViewModel::respondToDrawOffer,
                     onOpenConditional = { showConditionalSheet = true }
                 )
+
+                if (state.result == GameResult.IN_PROGRESS) {
+                    TimerControlsBar(
+                        state = state,
+                        onTogglePause = gameViewModel::toggleClockPaused,
+                        onAddBonus15s = { gameViewModel.addBonusClockSeconds(15L) },
+                        onOpenOtbClock = onOpenTimerSheet
+                    )
+                }
 
                 if (state.isAiThinking) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
@@ -392,6 +513,8 @@ fun PlayScreen(
                     isHumanPlayer = topIsHuman,
                     rating = if (state.flipped) state.whiteRating else state.blackRating,
                     timeMs = if (state.flipped) state.whiteTimeMs else state.blackTimeMs,
+                    isUntimed = state.config.timeControl.isUntimed,
+                    isClockPaused = state.isClockPaused,
                     isActiveTurn = state.result == GameResult.IN_PROGRESS && !state.isReviewingHistory &&
                         displayedBoard.sideToMove == topSideColor,
                     capturedPieces = if (state.flipped) materialInfo.capturedByWhite else materialInfo.capturedByBlack,
@@ -406,41 +529,56 @@ fun PlayScreen(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth(settings.boardScale)
                             .widthIn(max = 532.dp)
-                            .height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(IntrinsicSize.Min)
                     ) {
-                        if (state.isLiveAnalysisEnabled) {
-                            EvaluationBar(
-                                centipawnsWhite = state.liveEval?.centipawnsWhite ?: 0,
-                                mateIn = state.liveEval?.mateIn,
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (state.isLiveAnalysisEnabled) {
+                                EvaluationBar(
+                                    centipawnsWhite = state.liveEval?.centipawnsWhite ?: 0,
+                                    mateIn = state.liveEval?.mateIn,
+                                    flipped = state.flipped,
+                                    modifier = Modifier.width(12.dp).fillMaxHeight().testTag("play_live_eval_bar")
+                                )
+                            }
+                            ChessBoardView(
+                                board = displayedBoard,
+                                boardTheme = settings.boardTheme,
+                                pieceStyle = settings.pieceStyle,
                                 flipped = state.flipped,
-                                modifier = Modifier.width(12.dp).fillMaxHeight().testTag("play_live_eval_bar")
+                                showCoordinates = settings.showCoordinates,
+                                selectedSquare = if (state.isReviewingHistory) null else state.selectedSquare,
+                                legalMovesForSelected = if (state.isReviewingHistory) emptyList() else state.legalMovesForSelected,
+                                lastMoveFrom = state.displayedLastMoveFrom,
+                                lastMoveTo = state.displayedLastMoveTo,
+                                bestMoveFrom = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowFrom else null,
+                                bestMoveTo = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowTo else null,
+                                castleGuides = if (state.isReviewingHistory) emptyList() else state.castleGuides,
+                                boardPattern = settings.boardPattern,
+                                interactive = state.result == GameResult.IN_PROGRESS && !state.isClockPaused,
+                                hidePiecesForBlindfold = state.blindfoldHidePieces,
+                                onSquareTapped = gameViewModel::onSquareTapped,
+                                onPieceDraggedMove = gameViewModel::movePiece,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        ChessBoardView(
-                            board = displayedBoard,
-                            boardTheme = settings.boardTheme,
-                            pieceStyle = settings.pieceStyle,
-                            flipped = state.flipped,
-                            showCoordinates = settings.showCoordinates,
-                            selectedSquare = if (state.isReviewingHistory) null else state.selectedSquare,
-                            legalMovesForSelected = if (state.isReviewingHistory) emptyList() else state.legalMovesForSelected,
-                            lastMoveFrom = state.displayedLastMoveFrom,
-                            lastMoveTo = state.displayedLastMoveTo,
-                            bestMoveFrom = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowFrom else null,
-                            bestMoveTo = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowTo else null,
-                            castleGuides = if (state.isReviewingHistory) emptyList() else state.castleGuides,
-                            boardPattern = settings.boardPattern,
-                            interactive = state.result == GameResult.IN_PROGRESS,
-                            hidePiecesForBlindfold = state.blindfoldHidePieces,
-                            onSquareTapped = gameViewModel::onSquareTapped,
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (state.result == GameResult.IN_PROGRESS && state.isClockPaused) {
+                            BoardPauseOverlay(
+                                state = state,
+                                onResume = gameViewModel::toggleClockPaused,
+                                onSave = gameViewModel::saveGameToHistoryNow,
+                                onRestart = { gameViewModel.startNewGame(state.config) },
+                                onResign = { showResignConfirm = true },
+                                modifier = Modifier.matchParentSize()
+                            )
+                        }
                     }
                 }
 
@@ -450,6 +588,8 @@ fun PlayScreen(
                     isHumanPlayer = bottomIsHuman,
                     rating = if (state.flipped) state.blackRating else state.whiteRating,
                     timeMs = if (state.flipped) state.blackTimeMs else state.whiteTimeMs,
+                    isUntimed = state.config.timeControl.isUntimed,
+                    isClockPaused = state.isClockPaused,
                     isActiveTurn = state.result == GameResult.IN_PROGRESS && !state.isReviewingHistory &&
                         displayedBoard.sideToMove == bottomSideColor,
                     capturedPieces = if (state.flipped) materialInfo.capturedByBlack else materialInfo.capturedByWhite,
@@ -458,6 +598,21 @@ fun PlayScreen(
                     settings = settings,
                     onEditName = if (bottomIsHuman) ({ showRenameDialog = true }) else null,
                     modifier = Modifier.testTag("player_banner_bottom")
+                )
+
+                GameControlsBar(
+                    state = state,
+                    onResign = { showResignConfirm = true },
+                    onDraw = gameViewModel::offerDraw,
+                    onTogglePause = gameViewModel::toggleClockPaused,
+                    onTakeback = gameViewModel::requestTakeback,
+                    onConditional = { showConditionalSheet = true },
+                    onToggleAnalysis = gameViewModel::toggleLiveAnalysis,
+                    onToggleExplorer = gameViewModel::toggleOpeningExplorer,
+                    onFlip = gameViewModel::flipBoard,
+                    onChat = { showChatSheet = true },
+                    onSaveNow = gameViewModel::saveGameToHistoryNow,
+                    onRematch = { gameViewModel.startNewGame(state.config) }
                 )
 
                 if (state.statusMessage.isNotBlank()) {
@@ -497,23 +652,17 @@ fun PlayScreen(
                     onJumpToPly = gameViewModel::jumpToMovePly
                 )
 
-                GameControlsBar(
-                    state = state,
-                    onResign = { showResignConfirm = true },
-                    onDraw = gameViewModel::offerDraw,
-                    onTakeback = gameViewModel::requestTakeback,
-                    onConditional = { showConditionalSheet = true },
-                    onToggleAnalysis = gameViewModel::toggleLiveAnalysis,
-                    onFlip = gameViewModel::flipBoard,
-                    onChat = { showChatSheet = true },
-                    onSaveNow = gameViewModel::saveGameToHistoryNow,
-                    onRematch = { gameViewModel.startNewGame(state.config) }
-                )
-
                 AnimatedVisibility(visible = state.isLiveAnalysisEnabled) {
                     LivePlayAnalysisCard(
                         state = state,
                         onSelectPly = gameViewModel::jumpToMovePly
+                    )
+                }
+
+                AnimatedVisibility(visible = state.showOpeningExplorer) {
+                    OpeningExplorerCard(
+                        explorer = state.openingExplorerPosition,
+                        onPlayMove = gameViewModel::playExplorerMoveInGame
                     )
                 }
 
@@ -527,6 +676,7 @@ fun PlayScreen(
                             else gameViewModel.speakCurrentCoachMessage()
                         },
                         onUndoMistake = gameViewModel::undoMistakeAndRetry,
+                        onPlayBestMove = { gameViewModel.playCoachBestMove() },
                         onQuery = gameViewModel::askCoachDavid,
                         onHideArrow = gameViewModel::hideCoachArrow,
                         onDisableCoach = gameViewModel::toggleCoachDavid
@@ -556,17 +706,28 @@ fun PlayScreen(
     }
 
     if (showResignConfirm) {
+        val stakes = state.preMatchStakes
+        val oppName = if (state.playerSide == PieceColor.BLACK) state.whiteName else state.blackName
         AlertDialog(
             onDismissRequest = { showResignConfirm = false },
             title = { Text("Resign Match?") },
-            text = { Text("Resigning will award the victory to your opponent and save the match to your History.") },
+            text = {
+                Text(
+                    if (stakes != null) {
+                        "Resigning awards the victory to $oppName, applies rated Elo change (${stakes.lossDelta}), and saves the match to History."
+                    } else {
+                        "Resigning awards the victory to $oppName and saves the match to your History."
+                    }
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         showResignConfirm = false
                         gameViewModel.resign()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                    modifier = Modifier.testTag("confirm_resign_btn")
                 ) { Text("Resign") }
             },
             dismissButton = {
@@ -575,11 +736,32 @@ fun PlayScreen(
         )
     }
 
+    if (showQuickSkillDialog) {
+        QuickSkillDialog(
+            currentLevel = state.config.aiSkillLevel,
+            currentElo = state.config.customOpponentRating ?: RatingCalculator.eloForSkillLevel(state.config.aiSkillLevel),
+            onSelectSkill = { lvl, elo ->
+                gameViewModel.setAiSkillLevel(lvl, elo)
+                showQuickSkillDialog = false
+            },
+            onDismiss = { showQuickSkillDialog = false }
+        )
+    }
+
+    if (showQuickRatingDialog) {
+        QuickUserRatingDialog(
+            formatKey = activeFormatKey,
+            currentRating = activeUserRating,
+            onAdjustRating = { delta -> onAdjustUserRating(activeFormatKey, delta) },
+            onDismiss = { showQuickRatingDialog = false }
+        )
+    }
+
     if (showSetupSheet) {
         ModalBottomSheet(onDismissRequest = { showSetupSheet = false }) {
             NewGameSetupSheet(
                 currentConfig = state.config,
-                playerRating = playerRapidRating,
+                playerRating = activeUserRating,
                 settings = settings,
                 onStart = { cfg ->
                     showSetupSheet = false
@@ -744,16 +926,70 @@ private fun GameHeaderBar(
 @Composable
 private fun MatchInfoPillsBar(
     state: ActiveGameState,
+    activeFormatKey: String,
+    userFormatRating: Int,
+    soundEnabled: Boolean,
+    vibrationEnabled: Boolean,
+    onToggleSound: () -> Unit,
+    onToggleVibration: () -> Unit,
+    onOpenSkillDialog: () -> Unit,
+    onOpenUserRatingDialog: () -> Unit,
     onToggleCastleGuide: () -> Unit,
     onOpenBluetoothLobby: () -> Unit,
     onRespondDrawOffer: (Boolean) -> Unit,
     onOpenConditional: () -> Unit
 ) {
+    val formatLabel = activeFormatKey.lowercase().replaceFirstChar { it.uppercase() }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Surface(
+                color = ChampionshipGold.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clickable(onClick = onOpenUserRatingDialog)
+                    .testTag("play_user_rating_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Filled.TrendingUp, contentDescription = "Your Rating", tint = ChampionshipGold, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Your $formatLabel: $userFormatRating",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = ChampionshipGold
+                    )
+                }
+            }
+
+            if (state.config.opponentMode == PlayOpponentMode.VS_AI && state.result == GameResult.IN_PROGRESS) {
+                val aiElo = state.config.customOpponentRating ?: RatingCalculator.eloForSkillLevel(state.config.aiSkillLevel)
+                Surface(
+                    color = ElectricBlue.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .clickable(onClick = onOpenSkillDialog)
+                        .testTag("play_skill_option_chip")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.Tune, contentDescription = "AI Skill Option", tint = ElectricBlue, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Skill: Lv.${state.config.aiSkillLevel} ($aiElo)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = ElectricBlue
+                        )
+                    }
+                }
+            }
+
             val stakes = state.preMatchStakes
             if (stakes != null) {
                 Surface(
@@ -821,6 +1057,58 @@ private fun MatchInfoPillsBar(
                             color = ChampionshipGold
                         )
                     }
+                }
+            }
+
+            Surface(
+                color = if (soundEnabled) EmeraldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clickable(onClick = onToggleSound)
+                    .testTag("play_sound_toggle_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = if (soundEnabled) "Sound On" else "Sound Muted",
+                        tint = if (soundEnabled) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (soundEnabled) "Sound On" else "Muted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (soundEnabled) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Surface(
+                color = if (vibrationEnabled) ElectricCyan.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clickable(onClick = onToggleVibration)
+                    .testTag("play_vibration_toggle_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Vibration,
+                        contentDescription = if (vibrationEnabled) "Vibration On" else "Vibration Off",
+                        tint = if (vibrationEnabled) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (vibrationEnabled) "Vibrate On" else "Vibrate Off",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (vibrationEnabled) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -909,11 +1197,23 @@ private fun CoachDavidPanelCard(
     onToggleVoice: () -> Unit,
     onSpeakVoice: () -> Unit,
     onUndoMistake: () -> Unit,
+    onPlayBestMove: () -> Unit,
     onQuery: (CoachQueryType) -> Unit,
     onHideArrow: () -> Unit,
     onDisableCoach: () -> Unit
 ) {
     val fb = state.coachFeedback
+    val canPlayBestMove = state.result == GameResult.IN_PROGRESS &&
+        !state.isClockPaused &&
+        !state.isReviewingHistory &&
+        state.config.opponentMode != PlayOpponentMode.TOURNAMENT &&
+        state.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND &&
+        state.config.opponentMode != PlayOpponentMode.SPECTATOR &&
+        (state.playerSide == null || state.board.sideToMove == state.playerSide) &&
+        fb != null &&
+        fb.bestMoveSan.isNotBlank() &&
+        fb.bestMoveSan != "-"
+
     Card(
         colors = CardDefaults.cardColors(containerColor = ElectricBlue.copy(alpha = 0.13f)),
         shape = RoundedCornerShape(16.dp),
@@ -944,7 +1244,8 @@ private fun CoachDavidPanelCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (voiceEnabled) "Voice + Engine Coaching Active" else "Engine Coaching (Muted)",
+                            text = if (voiceEnabled) "GM Depth ${fb?.depthReached ?: 4} · Voice Active"
+                            else "GM Depth ${fb?.depthReached ?: 4} · Muted",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1004,7 +1305,10 @@ private fun CoachDavidPanelCard(
             }
 
             if (fb != null && (fb.phaseTitle.isNotBlank() || fb.tacticalTag != null)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(6.dp)) {
                         Text(
                             text = fb.phaseTitle,
@@ -1030,10 +1334,72 @@ private fun CoachDavidPanelCard(
             }
 
             Text(
-                text = fb?.message ?: "Tap Hint, Top 2 Moves, Lesson, or Plan below for Coach David's spoken & written breakdown.",
+                text = fb?.message ?: "Tap Hint & Arrow, Top 3 Moves, Threats, Lesson, or Plan below for Coach David's deep engine breakdown.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            if (!fb?.threatSummary.isNullOrBlank()) {
+                Surface(
+                    color = CrimsonRed.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("coach_threat_alert")
+                ) {
+                    Text(
+                        text = fb?.threatSummary ?: "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CrimsonRed,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (fb != null && fb.pvLine.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Best Line: ${fb.pvLine}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = ElectricCyan,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!fb.nextPlanTip.isNullOrBlank()) {
+                                Text(
+                                    text = fb.nextPlanTip,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("coach_plan_tip")
+                                )
+                            }
+                        }
+                        if (canPlayBestMove) {
+                            Spacer(Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = onPlayBestMove,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = EmeraldPrimary.copy(alpha = 0.22f)
+                                ),
+                                modifier = Modifier.testTag("coach_play_best_btn")
+                            ) {
+                                Text("Play ${fb.bestMoveSan}", color = EmeraldPrimary, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
 
             if (fb != null && fb.candidateMoves.isNotEmpty()) {
                 FlowRow(
@@ -1084,7 +1450,7 @@ private fun CoachDavidPanelCard(
                 )
                 AssistChip(
                     onClick = { onQuery(CoachQueryType.CANDIDATE_LINES) },
-                    label = { Text("Top 2 Moves") },
+                    label = { Text("Top 3 Moves") },
                     modifier = Modifier.testTag("coach_candidates_btn")
                 )
                 AssistChip(
@@ -1129,12 +1495,211 @@ private fun coachClassificationColor(cls: MoveClassification): Color = when (cls
 }
 
 @Composable
+private fun TimerControlsBar(
+    state: ActiveGameState,
+    onTogglePause: () -> Unit,
+    onAddBonus15s: () -> Unit,
+    onOpenOtbClock: () -> Unit
+) {
+    val isUntimed = state.config.timeControl.isUntimed
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().testTag("play_timer_controls_bar")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Timer,
+                    contentDescription = null,
+                    tint = if (state.isClockPaused) ChampionshipGold else EmeraldPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = when {
+                        state.isClockPaused && isUntimed -> "Game Paused · Untimed (∞)"
+                        state.isClockPaused -> "Clock Paused · ${state.config.timeControl.label}"
+                        isUntimed -> "Timer: Untimed (∞)"
+                        else -> "Timer: ${state.config.timeControl.label}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (state.isClockPaused) ChampionshipGold else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(
+                    onClick = onTogglePause,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (state.isClockPaused) ChampionshipGold.copy(alpha = 0.24f)
+                        else MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(36.dp).testTag("timer_pause_resume_btn")
+                ) {
+                    Icon(
+                        imageVector = if (state.isClockPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        contentDescription = if (state.isClockPaused) "Resume Game" else "Pause Game",
+                        tint = if (state.isClockPaused) ChampionshipGold else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = if (state.isClockPaused) "Resume" else "Pause",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.isClockPaused) ChampionshipGold else MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                if (!isUntimed) {
+                    FilledTonalButton(
+                        onClick = onAddBonus15s,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(36.dp).testTag("timer_add_15s_btn")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text("15s", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onOpenOtbClock,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(36.dp).testTag("timer_open_otb_btn")
+                ) {
+                    Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("OTB", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardPauseOverlay(
+    state: ActiveGameState,
+    onResume: () -> Unit,
+    onSave: () -> Unit,
+    onRestart: () -> Unit,
+    onResign: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xC209111E))
+            .pointerInput(Unit) { detectTapGestures {} }
+            .padding(8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 8.dp,
+            modifier = Modifier.widthIn(max = 270.dp).testTag("game_paused_overlay")
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = ChampionshipGold.copy(alpha = 0.18f),
+                    shape = CircleShape,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Pause,
+                            contentDescription = "Match Paused",
+                            tint = ChampionshipGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "Match Paused",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${state.sanHistory.size} moves · ${state.openingEco} ${state.openingName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Button(
+                    onClick = onResume,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("paused_overlay_resume_btn")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Resume Match")
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSave,
+                        enabled = state.sanHistory.isNotEmpty() && state.savedMatchId == null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("paused_overlay_save_btn")
+                    ) {
+                        Text("Save", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onRestart,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("paused_overlay_restart_btn")
+                    ) {
+                        Text("Restart", maxLines = 1)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onResign,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("paused_overlay_resign_btn")
+                ) {
+                    Icon(Icons.Filled.Flag, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Resign Match", color = CrimsonRed)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerBannerRow(
     name: String,
     sideLabel: String,
     isHumanPlayer: Boolean,
     rating: Int,
     timeMs: Long,
+    isUntimed: Boolean = false,
+    isClockPaused: Boolean = false,
     isActiveTurn: Boolean,
     capturedPieces: List<com.example.chess.engine.PieceType>,
     pieceColor: PieceColor,
@@ -1143,7 +1708,7 @@ private fun PlayerBannerRow(
     onEditName: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val isLowTime = timeMs < 20_000L && isActiveTurn
+    val isLowTime = !isUntimed && timeMs < 20_000L && isActiveTurn
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (isActiveTurn) MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1221,6 +1786,8 @@ private fun PlayerBannerRow(
             }
             Surface(
                 color = when {
+                    isUntimed -> MaterialTheme.colorScheme.surfaceVariant
+                    isClockPaused -> ChampionshipGold.copy(alpha = 0.24f)
                     isLowTime -> CrimsonRed
                     isActiveTurn -> EmeraldPrimary
                     else -> MaterialTheme.colorScheme.surfaceVariant
@@ -1228,9 +1795,14 @@ private fun PlayerBannerRow(
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = CountryFlag.formatClockMs(timeMs),
+                    text = if (isUntimed) "∞" else CountryFlag.formatClockMs(timeMs),
                     style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                    color = if (isActiveTurn || isLowTime) Color.White else MaterialTheme.colorScheme.onSurface,
+                    color = when {
+                        isUntimed -> MaterialTheme.colorScheme.onSurface
+                        isClockPaused -> ChampionshipGold
+                        isActiveTurn || isLowTime -> Color.White
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -1243,9 +1815,11 @@ private fun GameControlsBar(
     state: ActiveGameState,
     onResign: () -> Unit,
     onDraw: () -> Unit,
+    onTogglePause: () -> Unit,
     onTakeback: () -> Unit,
     onConditional: () -> Unit,
     onToggleAnalysis: () -> Unit,
+    onToggleExplorer: () -> Unit,
     onFlip: () -> Unit,
     onChat: () -> Unit,
     onSaveNow: () -> Unit,
@@ -1256,6 +1830,16 @@ private fun GameControlsBar(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (state.result == GameResult.IN_PROGRESS) {
+            item {
+                LabeledControlButton(
+                    icon = if (state.isClockPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    label = if (state.isClockPaused) "Resume" else "Pause",
+                    active = state.isClockPaused,
+                    activeTint = ChampionshipGold,
+                    onClick = onTogglePause,
+                    modifier = Modifier.testTag("game_pause_btn")
+                )
+            }
             item {
                 LabeledControlButton(
                     icon = Icons.AutoMirrored.Filled.Undo,
@@ -1271,6 +1855,16 @@ private fun GameControlsBar(
                     label = "Draw",
                     onClick = onDraw,
                     modifier = Modifier.testTag("game_draw_btn")
+                )
+            }
+            item {
+                LabeledControlButton(
+                    icon = Icons.Filled.Flag,
+                    label = "Resign",
+                    active = true,
+                    activeTint = CrimsonRed,
+                    onClick = onResign,
+                    modifier = Modifier.testTag("game_resign_btn")
                 )
             }
             if (state.config.opponentMode != PlayOpponentMode.SPECTATOR) {
@@ -1297,10 +1891,12 @@ private fun GameControlsBar(
             }
             item {
                 LabeledControlButton(
-                    icon = Icons.Filled.Flag,
-                    label = "Resign",
-                    onClick = onResign,
-                    modifier = Modifier.testTag("game_resign_btn")
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    label = "Explorer",
+                    active = state.showOpeningExplorer,
+                    activeTint = ChampionshipGold,
+                    onClick = onToggleExplorer,
+                    modifier = Modifier.testTag("play_opening_explorer_btn")
                 )
             }
             if (state.sanHistory.isNotEmpty() && state.savedMatchId == null) {
@@ -1332,6 +1928,16 @@ private fun GameControlsBar(
                     activeTint = EmeraldPrimary,
                     onClick = onToggleAnalysis,
                     modifier = Modifier.testTag("play_live_analysis_btn")
+                )
+            }
+            item {
+                LabeledControlButton(
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    label = "Explorer",
+                    active = state.showOpeningExplorer,
+                    activeTint = ChampionshipGold,
+                    onClick = onToggleExplorer,
+                    modifier = Modifier.testTag("play_opening_explorer_btn")
                 )
             }
         }
@@ -1606,7 +2212,7 @@ private fun NewGameSetupSheet(
     var variant by remember { mutableStateOf(currentConfig.variant) }
     var selectedPreset by remember { mutableStateOf(currentConfig.timeControl) }
     var useCustomTime by remember {
-        mutableStateOf(TimeControl.PRESETS.none { it.label == currentConfig.timeControl.label })
+        mutableStateOf(!currentConfig.timeControl.isUntimed && TimeControl.PRESETS.none { it.label == currentConfig.timeControl.label })
     }
     var customMinutes by remember {
         mutableIntStateOf((currentConfig.timeControl.initialSeconds / 60).coerceIn(0, 180))
@@ -1716,7 +2322,26 @@ private fun NewGameSetupSheet(
         )
 
         if (mode == PlayOpponentMode.VS_AI) {
-            Text("Opponent Elo Strength: $selectedOppElo Elo (AI Lv.$aiLevel)", style = MaterialTheme.typography.titleMedium)
+            Text("AI Skill Level & Elo: Lv.$aiLevel ($selectedOppElo Elo)", style = MaterialTheme.typography.titleMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().testTag("setup_skill_row")
+            ) {
+                (1..8).forEach { lvl ->
+                    val tierElo = RatingCalculator.eloForSkillLevel(lvl)
+                    val tierLabel = skillTierShortName(lvl)
+                    FilterChip(
+                        selected = aiLevel == lvl,
+                        onClick = {
+                            aiLevel = lvl
+                            selectedOppElo = tierElo
+                        },
+                        label = { Text("Lv.$lvl $tierLabel ($tierElo)") },
+                        modifier = Modifier.testTag("setup_skill_chip_$lvl")
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1724,7 +2349,7 @@ private fun NewGameSetupSheet(
             ) {
                 FilledTonalButton(
                     onClick = {
-                        selectedOppElo = (selectedOppElo - 50).coerceIn(800, 2400)
+                        selectedOppElo = (selectedOppElo - 50).coerceIn(650, 2400)
                         aiLevel = RatingCalculator.skillLevelForElo(selectedOppElo)
                     },
                     modifier = Modifier.testTag("setup_elo_minus_btn")
@@ -1732,15 +2357,15 @@ private fun NewGameSetupSheet(
                 Slider(
                     value = selectedOppElo.toFloat(),
                     onValueChange = {
-                        selectedOppElo = ((it / 50f).roundToInt() * 50).coerceIn(800, 2400)
+                        selectedOppElo = ((it / 50f).roundToInt() * 50).coerceIn(650, 2400)
                         aiLevel = RatingCalculator.skillLevelForElo(selectedOppElo)
                     },
-                    valueRange = 800f..2400f,
+                    valueRange = 650f..2400f,
                     modifier = Modifier.weight(1f)
                 )
                 FilledTonalButton(
                     onClick = {
-                        selectedOppElo = (selectedOppElo + 50).coerceIn(800, 2400)
+                        selectedOppElo = (selectedOppElo + 50).coerceIn(650, 2400)
                         aiLevel = RatingCalculator.skillLevelForElo(selectedOppElo)
                     },
                     modifier = Modifier.testTag("setup_elo_plus_btn")
@@ -1901,6 +2526,105 @@ private fun GameChatSheet(
         }
         Spacer(Modifier.height(16.dp))
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickSkillDialog(
+    currentLevel: Int,
+    currentElo: Int,
+    onSelectSkill: (Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select AI Skill Level") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Current: Lv.$currentLevel (${skillTierShortName(currentLevel)} · $currentElo Elo)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ElectricBlue
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    (1..8).forEach { lvl ->
+                        val tierElo = RatingCalculator.eloForSkillLevel(lvl)
+                        FilterChip(
+                            selected = currentLevel == lvl,
+                            onClick = { onSelectSkill(lvl, tierElo) },
+                            label = { Text("Lv.$lvl ${skillTierShortName(lvl)} ($tierElo)") },
+                            modifier = Modifier.testTag("quick_skill_chip_$lvl")
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+private fun QuickUserRatingDialog(
+    formatKey: String,
+    currentRating: Int,
+    onAdjustRating: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val label = formatKey.lowercase().replaceFirstChar { it.uppercase() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Your $label Rating") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Active Rating: $currentRating Elo",
+                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = ChampionshipGold
+                )
+                Text(
+                    text = "Calibrate your personal rating for $label matches or view how Elo updates after wins, draws, and resignations.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { onAdjustRating(-50) },
+                        modifier = Modifier.weight(1f).testTag("quick_user_rating_minus_btn")
+                    ) { Text("-50") }
+                    Button(
+                        onClick = { onAdjustRating(50) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                        modifier = Modifier.weight(1f).testTag("quick_user_rating_plus_btn")
+                    ) { Text("+50 Elo") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+private fun skillTierShortName(level: Int): String = when (level.coerceIn(1, 8)) {
+    1 -> "Beginner"
+    2 -> "Casual"
+    3 -> "Club"
+    4 -> "Solid"
+    5 -> "Strong"
+    6 -> "Expert"
+    7 -> "Master"
+    else -> "GM"
 }
 
 private fun buildQuickPgn(state: ActiveGameState): String =

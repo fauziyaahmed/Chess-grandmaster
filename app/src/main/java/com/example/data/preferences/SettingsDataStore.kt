@@ -47,6 +47,8 @@ data class UserSettings(
     val soundEnabled: Boolean = true,
     val soundPack: SoundPack = SoundPack.CLASSIC_WOOD,
     val soundVolume: Float = 0.85f,
+    val vibrationEnabled: Boolean = true,
+    val backgroundNotificationsEnabled: Boolean = true,
     val animateMoves: Boolean = true,
     val autoPromoteQueen: Boolean = false,
     val boardScale: Float = 1.0f,
@@ -106,6 +108,8 @@ class SettingsDataStore(private val context: Context) {
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val SOUND_PACK = stringPreferencesKey("sound_pack")
         val SOUND_VOLUME = floatPreferencesKey("sound_volume")
+        val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
+        val BG_NOTIFICATIONS_ENABLED = booleanPreferencesKey("bg_notifications_enabled")
         val ANIMATE_MOVES = booleanPreferencesKey("animate_moves")
         val AUTO_PROMOTE_QUEEN = booleanPreferencesKey("auto_promote_queen")
         val BOARD_SCALE = floatPreferencesKey("board_scale")
@@ -153,6 +157,8 @@ class SettingsDataStore(private val context: Context) {
             soundPack = SoundPack.entries.firstOrNull { it.name == prefs[Keys.SOUND_PACK] }
                 ?: SoundPack.CLASSIC_WOOD,
             soundVolume = (prefs[Keys.SOUND_VOLUME] ?: 0.85f).coerceIn(0f, 1f),
+            vibrationEnabled = prefs[Keys.VIBRATION_ENABLED] ?: true,
+            backgroundNotificationsEnabled = prefs[Keys.BG_NOTIFICATIONS_ENABLED] ?: true,
             animateMoves = prefs[Keys.ANIMATE_MOVES] ?: true,
             autoPromoteQueen = prefs[Keys.AUTO_PROMOTE_QUEEN] ?: false,
             boardScale = (prefs[Keys.BOARD_SCALE] ?: 1.0f).coerceIn(0.85f, 1.0f),
@@ -228,6 +234,8 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SOUND_ENABLED] = updated.soundEnabled
             prefs[Keys.SOUND_PACK] = updated.soundPack.name
             prefs[Keys.SOUND_VOLUME] = updated.soundVolume.coerceIn(0f, 1f)
+            prefs[Keys.VIBRATION_ENABLED] = updated.vibrationEnabled
+            prefs[Keys.BG_NOTIFICATIONS_ENABLED] = updated.backgroundNotificationsEnabled
             prefs[Keys.ANIMATE_MOVES] = updated.animateMoves
             prefs[Keys.AUTO_PROMOTE_QUEEN] = updated.autoPromoteQueen
             prefs[Keys.BOARD_SCALE] = updated.boardScale

@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -38,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +70,8 @@ import com.example.chess.engine.MoveClassification
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.ChessBoardView
 import com.example.ui.components.EvaluationBar
+import com.example.ui.components.FenImportDialog
+import com.example.ui.components.FenPositionReviewCard
 import com.example.ui.components.LogicalEvalFlowGraph
 import com.example.ui.components.OpeningExplorerCard
 import com.example.ui.theme.BestGreen
@@ -83,12 +89,27 @@ import com.example.ui.viewmodel.AnalysisViewModel
 @Composable
 fun AnalyzeScreen(
     analysisViewModel: AnalysisViewModel,
-    settings: UserSettings
+    settings: UserSettings,
+    onPlayFromFen: (String) -> Unit = {}
 ) {
     val state by analysisViewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var showFenDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        settings.soundEnabled,
+        settings.soundVolume,
+        settings.soundPack,
+        settings.vibrationEnabled
+    ) {
+        analysisViewModel.syncSound(
+            enabled = settings.soundEnabled,
+            volume = settings.soundVolume,
+            pack = settings.soundPack,
+            vibration = settings.vibrationEnabled
+        )
+    }
 
     val currentBoard = state.boards[state.currentPly]
     val lastSquares = if (state.currentPly > 0) state.moveSquares[state.currentPly - 1] else null
@@ -158,6 +179,7 @@ fun AnalyzeScreen(
                     bestMoveTo = bestMove?.to,
                     interactive = true,
                     onSquareTapped = analysisViewModel::onSquareTapped,
+                    onPieceDraggedMove = analysisViewModel::movePiece,
                     modifier = Modifier.weight(1f).aspectRatio(1f)
                 )
             }
@@ -210,8 +232,35 @@ fun AnalyzeScreen(
             }
         }
 
-        // Opening Explorer (Master Games for Current Position)
+        // Opening Explorer (Quick Opening Presets + Master Games for Current Position)
         item {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().testTag("opening_presets_row")
+            ) {
+                items(
+                    listOf(
+                        "Start" to emptyList(),
+                        "Sicilian" to listOf("e4", "c5"),
+                        "Ruy Lopez" to listOf("e4", "e5", "Nf3", "Nc6", "Bb5"),
+                        "Italian" to listOf("e4", "e5", "Nf3", "Nc6", "Bc4"),
+                        "French" to listOf("e4", "e6", "d4", "d5"),
+                        "Caro-Kann" to listOf("e4", "c6", "d4", "d5"),
+                        "Queen's Gambit" to listOf("d4", "d5", "c4"),
+                        "King's Indian" to listOf("d4", "Nf6", "c4", "g6"),
+                        "London" to listOf("d4", "d5", "Bf4"),
+                        "English" to listOf("c4")
+                    )
+                ) { (label, line) ->
+                    FilterChip(
+                        selected = state.sanMoves == line,
+                        onClick = { analysisViewModel.loadOpeningPreset(label, line) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("opening_preset_$label")
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             OpeningExplorerCard(
                 explorer = state.explorerPosition,
                 onPlayMove = analysisViewModel::playExplorerMove
@@ -265,8 +314,11 @@ fun AnalyzeScreen(
                     Spacer(Modifier.width(6.dp))
                     Text("Game Review")
                 }
-                FilledTonalButton(onClick = { showFenDialog = true }) {
-                    Text("Load FEN")
+                FilledTonalButton(
+                    onClick = { showFenDialog = true },
+                    modifier = Modifier.testTag("analyze_import_fen_btn")
+                ) {
+                    Text("Import FEN")
                 }
                 FilledTonalButton(onClick = analysisViewModel::resetStandardBoard) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Reset Board", modifier = Modifier.size(16.dp))
@@ -278,6 +330,17 @@ fun AnalyzeScreen(
                 LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
                 Text("Evaluating moves with alpha-beta engine...", style = MaterialTheme.typography.bodyMedium)
             }
+        }
+
+        // FEN Position Review & Candidate Lines
+        item {
+            FenPositionReviewCard(
+                review = state.fenPositionReview,
+                isReviewing = state.isReviewingFen,
+                onRunReview = analysisViewModel::reviewCurrentPosition,
+                onPlayCandidateMove = analysisViewModel::playExplorerMove,
+                onPlayVsAiFromPosition = { onPlayFromFen(currentBoard.toFen()) }
+            )
         }
 
         // Move Comparison & Match-Winning Flow Graph (Directly Above Accuracy Report)
@@ -437,26 +500,14 @@ fun AnalyzeScreen(
     }
 
     if (showFenDialog) {
-        var fenText by remember { mutableStateOf(currentBoard.toFen()) }
-        AlertDialog(
-            onDismissRequest = { showFenDialog = false },
-            title = { Text("Load FEN Position") },
-            text = {
-                OutlinedTextField(
-                    value = fenText,
-                    onValueChange = { fenText = it },
-                    label = { Text("FEN String") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    analysisViewModel.loadFen(fenText)
+        FenImportDialog(
+            initialFen = currentBoard.toFen(),
+            settings = settings,
+            onDismiss = { showFenDialog = false },
+            onImportAndReview = { fen ->
+                if (analysisViewModel.importAndReviewFen(fen)) {
                     showFenDialog = false
-                }) { Text("Load") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFenDialog = false }) { Text("Cancel") }
+                }
             }
         )
     }

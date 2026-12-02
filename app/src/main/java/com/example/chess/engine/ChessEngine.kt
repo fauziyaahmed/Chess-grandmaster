@@ -57,6 +57,29 @@ data class GameAnalysisSummary(
     val blackCounts: Map<MoveClassification, Int>
 )
 
+data class CandidateLineReview(
+    val san: String,
+    val uci: String,
+    val evalScoreText: String,
+    val centipawnsWhite: Int,
+    val mateIn: Int?,
+    val continuationSan: List<String>
+)
+
+data class FenPositionReview(
+    val normalizedFen: String,
+    val sideToMove: PieceColor,
+    val verdict: String,
+    val evalScoreText: String,
+    val centipawnsWhite: Int,
+    val mateIn: Int?,
+    val materialBalanceText: String,
+    val legalMovesCount: Int,
+    val kingSafetyText: String,
+    val topCandidateLines: List<CandidateLineReview>,
+    val tacticalSummary: String
+)
+
 /**
  * Pure-Kotlin high-strength chess engine using Iterative Deepening, Alpha-Beta Pruning,
  * Quiescence Search, Transposition Table, Killer Moves, MVV-LVA, and Tapered PeSTO PST Evaluation.
@@ -243,6 +266,89 @@ class ChessEngine {
             pvSan = pvSan,
             depth = reachedDepth,
             nodes = nodesVisited
+        )
+    }
+
+    fun reviewPositionFen(
+        board: ChessBoard,
+        topN: Int = 3
+    ): FenPositionReview {
+        val mainEval = analyzePosition(board, maxDepth = 4, timeLimitMs = 450L)
+        val legal = board.generateLegalMoves()
+        val material = board.materialStats()
+        val inCheck = board.isInCheck(board.sideToMove)
+        val sideLabel = if (board.sideToMove == PieceColor.WHITE) "White" else "Black"
+
+        val candidates = mutableListOf<CandidateLineReview>()
+        if (legal.isNotEmpty()) {
+            val ranked = mutableListOf<Pair<Move, EngineEvaluation>>()
+            val ordered = orderMoves(board, legal, mainEval.bestMove?.toUci(), 0).take(8)
+            for (mv in ordered) {
+                val after = board.makeMoveUnchecked(mv)
+                val ev = analyzePosition(after, maxDepth = 3, timeLimitMs = 80L)
+                ranked.add(mv to ev)
+            }
+            val sortedByMover = ranked.sortedByDescending { (_, ev) ->
+                if (board.sideToMove == PieceColor.WHITE) ev.centipawnsWhite else -ev.centipawnsWhite
+            }.take(topN)
+
+            for ((mv, ev) in sortedByMover) {
+                val san = board.toSan(mv, legal)
+                val scoreText = ev.formattedScore()
+                candidates.add(
+                    CandidateLineReview(
+                        san = san,
+                        uci = mv.toUci(),
+                        evalScoreText = scoreText,
+                        centipawnsWhite = ev.centipawnsWhite,
+                        mateIn = ev.mateIn,
+                        continuationSan = listOf(san) + ev.pvSan.take(3)
+                    )
+                )
+            }
+        }
+
+        val matText = when {
+            material.whiteAdvantage > 0 -> "White +${material.whiteAdvantage} pawns"
+            material.whiteAdvantage < 0 -> "Black +${-material.whiteAdvantage} pawns"
+            else -> "Material Equal"
+        }
+
+        val kingSafety = when {
+            legal.isEmpty() && inCheck -> "$sideLabel is in Checkmate"
+            legal.isEmpty() -> "Stalemate"
+            inCheck -> "$sideLabel King is in Check!"
+            else -> "Both Kings Safe"
+        }
+
+        val verdict = when {
+            mainEval.mateIn != null -> {
+                val m = mainEval.mateIn
+                if (m > 0) "White has Forced Mate in $m" else "Black has Forced Mate in ${abs(m)}"
+            }
+            mainEval.centipawnsWhite >= 200 -> "White Winning (${mainEval.formattedScore()})"
+            mainEval.centipawnsWhite >= 65 -> "White Better (${mainEval.formattedScore()})"
+            mainEval.centipawnsWhite <= -200 -> "Black Winning (${mainEval.formattedScore()})"
+            mainEval.centipawnsWhite <= -65 -> "Black Better (${mainEval.formattedScore()})"
+            else -> "Balanced Position (${mainEval.formattedScore()})"
+        }
+
+        val bestNote = mainEval.bestMoveSan.takeIf { it.isNotBlank() }?.let { "Best move for $sideLabel: $it." }
+            ?: "Game over position."
+        val tacticalSummary = "$bestNote ${legal.size} legal moves · $matText · $kingSafety."
+
+        return FenPositionReview(
+            normalizedFen = board.toFen(),
+            sideToMove = board.sideToMove,
+            verdict = verdict,
+            evalScoreText = mainEval.formattedScore(),
+            centipawnsWhite = mainEval.centipawnsWhite,
+            mateIn = mainEval.mateIn,
+            materialBalanceText = matText,
+            legalMovesCount = legal.size,
+            kingSafetyText = kingSafety,
+            topCandidateLines = candidates,
+            tacticalSummary = tacticalSummary
         )
     }
 

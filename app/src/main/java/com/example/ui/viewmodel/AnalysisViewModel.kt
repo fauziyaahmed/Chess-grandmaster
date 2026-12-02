@@ -7,12 +7,16 @@ import com.example.chess.engine.Chess960
 import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.ChessEngine
 import com.example.chess.engine.EngineEvaluation
+import com.example.chess.engine.FenPositionReview
 import com.example.chess.engine.GameAnalysisSummary
 import com.example.chess.engine.GameVariant
 import com.example.chess.engine.Move
 import com.example.chess.engine.OpeningBook
 import com.example.chess.engine.OpeningExplorer
 import com.example.chess.engine.OpeningExplorerPosition
+import com.example.data.ChessSoundPlayer
+import com.example.data.SoundEffect
+import com.example.data.SoundPack
 import com.example.data.local.MatchHistoryEntity
 import com.example.data.repository.ChessRepository
 import kotlinx.coroutines.Dispatchers
@@ -46,11 +50,15 @@ data class AnalysisUiState(
     val openingEco: String = "A00",
     val openingName: String = "Starting Position",
     val loadedPgn: String = "",
-    val explorerPosition: OpeningExplorerPosition? = null
+    val explorerPosition: OpeningExplorerPosition? = null,
+    val fenError: String? = null,
+    val fenPositionReview: FenPositionReview? = null,
+    val isReviewingFen: Boolean = false
 )
 
 class AnalysisViewModel(
-    private val repository: ChessRepository
+    private val repository: ChessRepository,
+    private val soundPlayer: ChessSoundPlayer? = null
 ) : ViewModel() {
 
     private val engine = ChessEngine()
@@ -60,9 +68,22 @@ class AnalysisViewModel(
     private var evalJob: Job? = null
     private var fullAnalysisJob: Job? = null
     private var autoPlayJob: Job? = null
+    private var soundEnabled: Boolean = true
+    private var vibrationEnabled: Boolean = true
 
     init {
         evaluateCurrentPosition()
+    }
+
+    fun syncSound(
+        enabled: Boolean,
+        volume: Float = 0.85f,
+        pack: SoundPack = SoundPack.CLASSIC_WOOD,
+        vibration: Boolean = true
+    ) {
+        soundEnabled = enabled
+        vibrationEnabled = vibration
+        soundPlayer?.configure(volume, pack, vibration)
     }
 
     fun loadMatchById(matchId: Long) {
@@ -91,19 +112,45 @@ class AnalysisViewModel(
         )
     }
 
+    fun clearFenError() {
+        _state.update { it.copy(fenError = null) }
+    }
+
+    fun importAndReviewFen(
+        rawFen: String,
+        variant: GameVariant = GameVariant.STANDARD,
+        chess960Pos: Int = Chess960.STANDARD_POSITION_NUMBER
+    ): Boolean {
+        val validation = ChessBoard.validateAndParseFen(rawFen, variant, chess960Pos)
+        if (!validation.isValid || validation.board == null) {
+            _state.update { it.copy(fenError = validation.errorMessage ?: "Invalid FEN string") }
+            return false
+        }
+        loadGameSequence(
+            title = if (variant == GameVariant.FISCHER960) "FEN Review · Chess960 #$chess960Pos" else "FEN Position Review",
+            startFen = validation.normalizedFen,
+            sanMoves = emptyList(),
+            variant = variant,
+            chess960Pos = chess960Pos,
+            pgn = ""
+        )
+        reviewCurrentPosition()
+        return true
+    }
+
     fun loadFen(fen: String, variant: GameVariant = GameVariant.STANDARD, chess960Pos: Int = Chess960.STANDARD_POSITION_NUMBER) {
-        try {
-            val board = ChessBoard.fromFen(fen, variant, chess960Pos)
-            loadGameSequence(
-                title = if (variant == GameVariant.FISCHER960) "Chess960 #$chess960Pos" else "Custom FEN",
-                startFen = board.toFen(),
-                sanMoves = emptyList(),
-                variant = variant,
-                chess960Pos = chess960Pos,
-                pgn = ""
-            )
-        } catch (_: Exception) {
-            // Ignore malformed FEN
+        importAndReviewFen(fen, variant, chess960Pos)
+    }
+
+    fun reviewCurrentPosition() {
+        val cur = _state.value
+        val board = cur.boards[cur.currentPly]
+        viewModelScope.launch {
+            _state.update { it.copy(isReviewingFen = true) }
+            val review = withContext(Dispatchers.Default) {
+                engine.reviewPositionFen(board, topN = 3)
+            }
+            _state.update { it.copy(fenPositionReview = review, isReviewingFen = false) }
         }
     }
 
@@ -159,7 +206,9 @@ class AnalysisViewModel(
             openingEco = if (explorer.eco != "A00" && validSans.isEmpty()) explorer.eco else eco,
             openingName = if (validSans.isEmpty()) openName else if (eco == "A00" && explorer.eco != "A00") explorer.openingName else openName,
             loadedPgn = pgn,
-            explorerPosition = explorer
+            explorerPosition = explorer,
+            fenError = null,
+            fenPositionReview = null
         )
         evaluateCurrentPosition()
     }
@@ -167,9 +216,14 @@ class AnalysisViewModel(
     fun goToPly(ply: Int) {
         val cur = _state.value
         val clamped = ply.coerceIn(0, cur.boards.lastIndex)
+        val prevPly = cur.currentPly
         val boardAtPly = cur.boards[clamped]
         val explorer = OpeningExplorer.lookup(boardAtPly, cur.variant, cur.chess960Pos)
         val (eco, openName) = OpeningBook.identifyOpening(cur.sanMoves.take(clamped), cur.variant, cur.chess960Pos)
+        if (clamped != prevPly && clamped > 0) {
+            val san = cur.sanMoves.getOrNull(clamped - 1) ?: ""
+            playAnalysisSanEffect(san, boardAtPly)
+        }
         _state.update {
             it.copy(
                 currentPly = clamped,
@@ -205,6 +259,33 @@ class AnalysisViewModel(
             }
             _state.update { it.copy(isAutoPlaying = false) }
         }
+    }
+
+    fun movePiece(fromSq: Int, toSq: Int) {
+        if (fromSq == toSq) {
+            onSquareTapped(fromSq)
+            return
+        }
+        val cur = _state.value
+        val board = cur.boards[cur.currentPly]
+        val piece = board.pieceAt(fromSq) ?: return
+        if (piece.color != board.sideToMove) return
+        val legal = board.generateLegalMovesFrom(fromSq)
+        val move = legal.firstOrNull {
+            it.to == toSq || (it.isCastling && it.castleRookFrom == toSq)
+        } ?: return
+        applyAnalysisMove(cur, board, move)
+    }
+
+    fun loadOpeningPreset(name: String, sanMoves: List<String>) {
+        loadGameSequence(
+            title = name,
+            startFen = ChessBoard.STANDARD_FEN,
+            sanMoves = sanMoves,
+            variant = GameVariant.STANDARD,
+            chess960Pos = Chess960.STANDARD_POSITION_NUMBER,
+            pgn = ""
+        )
     }
 
     fun onSquareTapped(sq: Int) {
@@ -259,7 +340,21 @@ class AnalysisViewModel(
                 explorerPosition = explorer
             )
         }
+        playAnalysisSanEffect(san, nextBoard)
         evaluateCurrentPosition()
+    }
+
+    private fun playAnalysisSanEffect(san: String, boardAfter: ChessBoard) {
+        val sp = soundPlayer ?: return
+        val eff = when {
+            san.endsWith("#") -> SoundEffect.CHECKMATE
+            san.endsWith("+") || boardAfter.isInCheck(boardAfter.sideToMove) -> SoundEffect.CHECK
+            san.startsWith("O-O") -> SoundEffect.CASTLE
+            san.contains("=") -> SoundEffect.PROMOTE
+            san.contains("x") -> SoundEffect.CAPTURE
+            else -> SoundEffect.MOVE
+        }
+        sp.play(eff, soundEnabled, vibrate = vibrationEnabled)
     }
 
     private fun evaluateCurrentPosition() {

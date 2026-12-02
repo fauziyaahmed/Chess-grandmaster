@@ -1,10 +1,12 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -81,12 +83,15 @@ import com.example.chess.engine.GameVariant
 import com.example.data.ChessSoundPlayer
 import com.example.data.bluetooth.BluetoothChessManager
 import com.example.data.local.ChessDatabase
+import com.example.data.notifications.ChessMoveNotifier
 import com.example.data.preferences.AccountMode
 import com.example.data.preferences.SettingsDataStore
 import com.example.data.repository.ChessRepository
+import kotlinx.coroutines.launch
 import com.example.ui.components.AccountChoiceDialog
 import com.example.ui.components.ArenaBackgroundLayer
 import com.example.ui.components.BluetoothLobbySheet
+import com.example.ui.components.ChessTimerSheetContent
 import com.example.ui.components.ThemeStudioSheetContent
 import com.example.ui.screens.AnalyzeScreen
 import com.example.ui.screens.CompeteScreen
@@ -101,8 +106,10 @@ import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.GrandmasterTheme
 import com.example.ui.viewmodel.AnalysisViewModel
 import com.example.ui.viewmodel.EndgameViewModel
+import com.example.ui.viewmodel.GameSetupConfig
 import com.example.ui.viewmodel.GameViewModel
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.PlayOpponentMode
 import com.example.ui.viewmodel.PuzzleViewModel
 
 object AppRoutes {
@@ -141,11 +148,12 @@ private val ALL_RAIL_ITEMS = PRIMARY_NAV_ITEMS + listOf(
 class MainActivity : ComponentActivity() {
 
     private val soundManager by lazy { ChessSoundPlayer() }
+    private val moveNotifier by lazy { ChessMoveNotifier(applicationContext) }
+    private val settingsStore by lazy { SettingsDataStore(applicationContext) }
 
     private val viewModelFactory by lazy {
         val db = ChessDatabase.getInstance(applicationContext)
         val repository = ChessRepository(db.chessDao())
-        val settingsStore = SettingsDataStore(applicationContext)
 
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -154,13 +162,13 @@ class MainActivity : ComponentActivity() {
                     modelClass.isAssignableFrom(MainViewModel::class.java) ->
                         MainViewModel(repository, settingsStore) as T
                     modelClass.isAssignableFrom(GameViewModel::class.java) ->
-                        GameViewModel(repository, soundManager) as T
+                        GameViewModel(repository, soundManager, moveNotifier = moveNotifier) as T
                     modelClass.isAssignableFrom(PuzzleViewModel::class.java) ->
                         PuzzleViewModel(repository, soundManager) as T
                     modelClass.isAssignableFrom(EndgameViewModel::class.java) ->
                         EndgameViewModel(soundManager) as T
                     modelClass.isAssignableFrom(AnalysisViewModel::class.java) ->
-                        AnalysisViewModel(repository) as T
+                        AnalysisViewModel(repository, soundManager) as T
                     else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
                 }
             }
@@ -169,6 +177,7 @@ class MainActivity : ComponentActivity() {
 
     private var bluetoothManager: BluetoothChessManager? = null
     private var coachVoiceEngine: CoachVoiceEngine? = null
+    private var openPlayFromNotification by mutableStateOf(false)
 
     private val mainViewModel: MainViewModel by viewModels { viewModelFactory }
     private val gameViewModel: GameViewModel by viewModels { viewModelFactory }
@@ -179,11 +188,34 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(ChessMoveNotifier.EXTRA_OPEN_PLAY_ROUTE, false) == true) {
+            openPlayFromNotification = true
+        }
         soundManager.attachContext(applicationContext)
         val bt = BluetoothChessManager(applicationContext).also { bluetoothManager = it }
         val voice = CoachVoiceEngine(applicationContext).also { coachVoiceEngine = it }
-        gameViewModel.attachPlatformServices(bt, voice)
+        gameViewModel.attachPlatformServices(bt, voice, moveNotifier)
         endgameViewModel.attachVoiceEngine(voice)
+
+        lifecycleScope.launch {
+            settingsStore.settingsFlow.collect { s ->
+                soundManager.configure(s.soundVolume, s.soundPack, s.vibrationEnabled)
+                moveNotifier.configure(
+                    notificationsEnabled = s.backgroundNotificationsEnabled,
+                    vibrationEnabled = s.vibrationEnabled
+                )
+                gameViewModel.syncPreferences(
+                    sound = s.soundEnabled,
+                    autoQueen = s.autoPromoteQueen,
+                    voiceEnabled = s.coachVoiceEnabled,
+                    volume = s.soundVolume,
+                    pack = s.soundPack,
+                    vibration = s.vibrationEnabled,
+                    notificationsEnabled = s.backgroundNotificationsEnabled
+                )
+            }
+        }
+
         setContent {
             val settings by mainViewModel.settings.collectAsStateWithLifecycle()
             GrandmasterTheme(
@@ -197,10 +229,51 @@ class MainActivity : ComponentActivity() {
                     endgameViewModel = endgameViewModel,
                     analysisViewModel = analysisViewModel,
                     bluetoothManager = bt,
-                    soundManager = soundManager
+                    soundManager = soundManager,
+                    moveNotifier = moveNotifier,
+                    openPlayFromNotification = openPlayFromNotification,
+                    onConsumedNotificationNavigation = { openPlayFromNotification = false }
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(ChessMoveNotifier.EXTRA_OPEN_PLAY_ROUTE, false)) {
+            openPlayFromNotification = true
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        gameViewModel.onAppForegrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        gameViewModel.onAppForegrounded()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (isInMultiWindowMode) {
+            gameViewModel.onAppBackgrounded()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (isInMultiWindowMode) {
+            if (hasFocus) gameViewModel.onAppForegrounded()
+            else gameViewModel.onAppBackgrounded()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        gameViewModel.onAppBackgrounded()
     }
 
     override fun onDestroy() {
@@ -220,7 +293,10 @@ fun GrandmasterAppShell(
     endgameViewModel: EndgameViewModel? = null,
     analysisViewModel: AnalysisViewModel,
     bluetoothManager: BluetoothChessManager? = null,
-    soundManager: ChessSoundPlayer? = null
+    soundManager: ChessSoundPlayer? = null,
+    moveNotifier: ChessMoveNotifier? = null,
+    openPlayFromNotification: Boolean = false,
+    onConsumedNotificationNavigation: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -244,8 +320,8 @@ fun GrandmasterAppShell(
     val resolvedBtManager = bluetoothManager ?: remember(context) { BluetoothChessManager(context) }
     val resolvedSoundMgr = soundManager ?: remember { ChessSoundPlayer() }
     val resolvedEndgameVm = endgameViewModel ?: remember { EndgameViewModel(resolvedSoundMgr) }
-    LaunchedEffect(resolvedBtManager) {
-        gameViewModel.attachPlatformServices(resolvedBtManager, null)
+    LaunchedEffect(resolvedBtManager, moveNotifier) {
+        gameViewModel.attachPlatformServices(resolvedBtManager, null, moveNotifier)
     }
     LaunchedEffect(settings.soundVolume, settings.soundPack) {
         resolvedSoundMgr.configure(settings.soundVolume, settings.soundPack)
@@ -268,6 +344,7 @@ fun GrandmasterAppShell(
 
     var showThemeStudioSheet by remember { mutableStateOf(false) }
     var showBluetoothLobbySheet by remember { mutableStateOf(false) }
+    var showChessTimerSheet by remember { mutableStateOf(false) }
     var themeStudioInitialTab by remember { mutableIntStateOf(0) }
     val openThemeStudio: (Int) -> Unit = { tabIdx ->
         themeStudioInitialTab = tabIdx.coerceIn(0, 1)
@@ -283,6 +360,20 @@ fun GrandmasterAppShell(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(openPlayFromNotification) {
+        if (openPlayFromNotification) {
+            navigateTo(AppRoutes.PLAY)
+            onConsumedNotificationNavigation()
+        }
+    }
+
+    LaunchedEffect(gameState.restoredFromCheckpoint) {
+        if (gameState.restoredFromCheckpoint) {
+            navigateTo(AppRoutes.PLAY)
+            gameViewModel.clearRestoredFlag()
         }
     }
 
@@ -519,8 +610,24 @@ fun GrandmasterAppShell(
                                     mainViewModel.openProfileTab(0)
                                     navigateTo(AppRoutes.PROFILE)
                                 },
+                                onOpenOpeningExplorer = {
+                                    analysisViewModel.resetStandardBoard()
+                                    navigateTo(AppRoutes.ANALYZE)
+                                },
+                                onDeleteMatch = { matchId ->
+                                    mainViewModel.deleteMatch(matchId)
+                                    gameViewModel.detachDeletedMatch(matchId)
+                                },
                                 onSaveTimeControlPreference = mainViewModel::saveTimeControlPreference,
-                                onSetCoachDavidDefault = mainViewModel::setCoachDavidDefault
+                                onSetCoachDavidDefault = mainViewModel::setCoachDavidDefault,
+                                onImportAndReviewFen = { fen ->
+                                    if (analysisViewModel.importAndReviewFen(fen)) {
+                                        navigateTo(AppRoutes.ANALYZE)
+                                    }
+                                },
+                                onOpenChessTimer = { showChessTimerSheet = true },
+                                onAdjustUserRating = mainViewModel::adjustPlayerFormatRating,
+                                tournaments = tournaments
                             )
                         }
 
@@ -536,10 +643,17 @@ fun GrandmasterAppShell(
                                 onOpenThemeStudio = { openThemeStudio(0) },
                                 onOpenBluetoothLobby = { showBluetoothLobbySheet = true },
                                 onToggleCoachVoice = mainViewModel::setCoachVoiceEnabled,
+                                onToggleSound = { enabled ->
+                                    mainViewModel.updateSettings { it.copy(soundEnabled = enabled) }
+                                },
+                                onToggleVibration = mainViewModel::setVibrationEnabled,
                                 onSaveTimeControlPreference = mainViewModel::saveTimeControlPreference,
                                 onSetCoachDavidDefault = mainViewModel::setCoachDavidDefault,
                                 playerRapidRating = profile.rapidRating,
-                                onRenamePlayer = mainViewModel::updateUsername
+                                playerProfile = profile,
+                                onAdjustUserRating = mainViewModel::adjustPlayerFormatRating,
+                                onRenamePlayer = mainViewModel::updateUsername,
+                                onOpenTimerSheet = { showChessTimerSheet = true }
                             )
                         }
 
@@ -605,7 +719,19 @@ fun GrandmasterAppShell(
                         composable(AppRoutes.ANALYZE) {
                             AnalyzeScreen(
                                 analysisViewModel = analysisViewModel,
-                                settings = settings
+                                settings = settings,
+                                onPlayFromFen = { fen ->
+                                    gameViewModel.startNewGame(
+                                        GameSetupConfig(
+                                            opponentMode = PlayOpponentMode.VS_AI,
+                                            timeControl = settings.effectiveTimeControl(),
+                                            coachDavidEnabled = settings.coachDavidDefault,
+                                            initialFen = fen,
+                                            isRated = false
+                                        )
+                                    )
+                                    navigateTo(AppRoutes.PLAY)
+                                }
                             )
                         }
 
@@ -620,6 +746,15 @@ fun GrandmasterAppShell(
                                 onOpenMatchAnalysis = { matchId ->
                                     analysisViewModel.loadMatchById(matchId)
                                     navigateTo(AppRoutes.ANALYZE)
+                                },
+                                onResumeMatch = { match ->
+                                    if (gameViewModel.resumeFromMatchHistory(match)) {
+                                        navigateTo(AppRoutes.PLAY)
+                                    }
+                                },
+                                onDeleteMatch = { matchId ->
+                                    mainViewModel.deleteMatch(matchId)
+                                    gameViewModel.detachDeletedMatch(matchId)
                                 },
                                 onOpenThemeStudio = { tabIdx -> openThemeStudio(tabIdx) },
                                 onPreviewSound = { eff -> resolvedSoundMgr.preview(eff) },
@@ -686,6 +821,33 @@ fun GrandmasterAppShell(
                 },
                 onDisconnect = gameViewModel::disconnectBluetooth,
                 onClose = { showBluetoothLobbySheet = false }
+            )
+        }
+    }
+
+    if (showChessTimerSheet) {
+        ModalBottomSheet(onDismissRequest = { showChessTimerSheet = false }) {
+            ChessTimerSheetContent(
+                initialTimeControl = settings.effectiveTimeControl(),
+                onPlaySound = { eff -> resolvedSoundMgr.preview(eff) },
+                onApplyToNewGame = { tc ->
+                    mainViewModel.saveTimeControlPreference(
+                        false,
+                        tc.label,
+                        tc.initialSeconds / 60,
+                        tc.initialSeconds % 60,
+                        tc.incrementSeconds
+                    )
+                    gameViewModel.startNewGame(
+                        GameSetupConfig(
+                            opponentMode = PlayOpponentMode.VS_AI,
+                            timeControl = tc,
+                            coachDavidEnabled = settings.coachDavidDefault
+                        )
+                    )
+                    navigateTo(AppRoutes.PLAY)
+                },
+                onClose = { showChessTimerSheet = false }
             )
         }
     }

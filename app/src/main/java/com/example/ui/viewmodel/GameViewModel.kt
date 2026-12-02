@@ -18,6 +18,8 @@ import com.example.chess.engine.GameVariant
 import com.example.chess.engine.Move
 import com.example.chess.engine.MoveClassification
 import com.example.chess.engine.OpeningBook
+import com.example.chess.engine.OpeningExplorer
+import com.example.chess.engine.OpeningExplorerPosition
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PieceType
 import com.example.chess.engine.Square
@@ -33,7 +35,10 @@ import com.example.data.bluetooth.BluetoothChessManager
 import com.example.data.bluetooth.BtConnectionState
 import com.example.data.bluetooth.BtDeviceInfo
 import com.example.data.bluetooth.BtPacket
+import com.example.data.local.MatchHistoryEntity
+import com.example.data.local.OngoingGameEntity
 import com.example.data.local.PlayerProfileEntity
+import com.example.data.notifications.ChessMoveNotifier
 import com.example.data.repository.ChessRepository
 import com.example.ui.components.CastleDirectionGuide
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +51,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
@@ -73,7 +80,11 @@ data class GameSetupConfig(
     val tournamentMatchId: Long? = null,
     val coachDavidEnabled: Boolean = false,
     val isRated: Boolean = true,
-    val isBlindMode: Boolean = false
+    val isBlindMode: Boolean = false,
+    val initialFen: String? = null,
+    val initialSanMoves: List<String> = emptyList(),
+    val initialWhiteTimeMs: Long? = null,
+    val initialBlackTimeMs: Long? = null
 )
 
 data class ChatMessage(
@@ -115,6 +126,7 @@ data class ActiveGameState(
     val sanHistory: List<String> = emptyList(),
     val boardHistory: List<ChessBoard> = listOf(ChessBoard.standard()),
     val moveSquaresHistory: List<Pair<Int, Int>> = emptyList(),
+    val moveUciHistory: List<String> = emptyList(),
     val reviewPly: Int? = null,
     val moveStartTimestampMs: Long = System.currentTimeMillis(),
     val gameStartTimestampMs: Long = System.currentTimeMillis(),
@@ -126,6 +138,8 @@ data class ActiveGameState(
     val statusMessage: String = "",
     val pendingPromotion: PendingPromotion? = null,
     val savedMatchId: Long? = null,
+    val autoSavedHistoryId: Long? = null,
+    val restoredFromCheckpoint: Boolean = false,
     val chatMessages: List<ChatMessage> = emptyList(),
     val drawOfferedByOpponent: Boolean = false,
     val coachFeedback: CoachFeedback? = null,
@@ -157,11 +171,14 @@ data class ActiveGameState(
     val blindfoldHidePieces: Boolean = false,
     val blindAnnouncement: String = "",
     val blindSpeechRate: Float = 1.0f,
-    // Live In-Game Analysis
+    // Live In-Game Analysis & Opening Explorer
     val isLiveAnalysisEnabled: Boolean = false,
     val isLiveEvalRunning: Boolean = false,
     val liveEval: EngineEvaluation? = null,
-    val liveAnalyzedMoves: List<AnalyzedMove> = emptyList()
+    val liveAnalyzedMoves: List<AnalyzedMove> = emptyList(),
+    val showOpeningExplorer: Boolean = false,
+    val openingExplorerPosition: OpeningExplorerPosition? = null,
+    val isClockPaused: Boolean = false
 ) {
     val displayedPly: Int
         get() = (reviewPly ?: sanHistory.size).coerceIn(0, (boardHistory.size - 1).coerceAtLeast(0))
@@ -186,7 +203,8 @@ data class ActiveGameState(
 class GameViewModel(
     private val repository: ChessRepository,
     private val soundPlayer: ChessSoundPlayer,
-    private val coachRepository: CoachRepository = EngineCoachDavidRepository()
+    private val coachRepository: CoachRepository = EngineCoachDavidRepository(),
+    moveNotifier: ChessMoveNotifier? = null
 ) : ViewModel() {
 
     private val engine = ChessEngine()
@@ -201,10 +219,19 @@ class GameViewModel(
     private var btObserverJob: Job? = null
     private var voiceObserverJob: Job? = null
     private var startGameJob: Job? = null
+    private val persistMutex = Mutex()
+
+    @Volatile
+    private var isAppInForeground: Boolean = true
+
+    @Volatile
+    private var lastClockTickMs: Long = System.currentTimeMillis()
 
     private var soundEnabled: Boolean = true
     private var soundVolume: Float = 0.85f
     private var soundPack: SoundPack = SoundPack.CLASSIC_WOOD
+    private var vibrationEnabled: Boolean = true
+    private var backgroundNotificationsEnabled: Boolean = true
     private var autoPromoteQueen: Boolean = false
     private var coachVoiceEnabled: Boolean = true
     private var lowTimeAlertedWhite: Boolean = false
@@ -212,16 +239,23 @@ class GameViewModel(
 
     private var bluetoothManager: BluetoothChessManager? = null
     private var coachVoiceEngine: CoachVoiceEngine? = null
+    private var chessMoveNotifier: ChessMoveNotifier = moveNotifier ?: ChessMoveNotifier()
     private val ruleIdSeq = AtomicLong(1L)
 
     init {
-        startNewGame(GameSetupConfig())
+        initializeOrRestoreSession()
     }
 
     fun attachPlatformServices(
         bluetooth: BluetoothChessManager?,
-        voiceEngine: CoachVoiceEngine?
+        voiceEngine: CoachVoiceEngine?,
+        notifier: ChessMoveNotifier? = null
     ) {
+        if (notifier != null) {
+            chessMoveNotifier = notifier
+            notifier.setAppForeground(isAppInForeground)
+            notifier.configure(backgroundNotificationsEnabled, vibrationEnabled)
+        }
         if (bluetooth != null && bluetoothManager !== bluetooth) {
             bluetoothManager = bluetooth
             btObserverJob?.cancel()
@@ -270,17 +304,163 @@ class GameViewModel(
         autoQueen: Boolean,
         voiceEnabled: Boolean = coachVoiceEnabled,
         volume: Float = soundVolume,
-        pack: SoundPack = soundPack
+        pack: SoundPack = soundPack,
+        vibration: Boolean = vibrationEnabled,
+        notificationsEnabled: Boolean = backgroundNotificationsEnabled
     ) {
         soundEnabled = sound
         soundVolume = volume
         soundPack = pack
-        soundPlayer.configure(volume, pack)
+        vibrationEnabled = vibration
+        backgroundNotificationsEnabled = notificationsEnabled
+        soundPlayer.configure(volume, pack, vibration)
+        chessMoveNotifier.configure(notificationsEnabled, vibration)
         autoPromoteQueen = autoQueen
         coachVoiceEnabled = voiceEnabled
         if (!voiceEnabled) {
             coachVoiceEngine?.stop()
         }
+    }
+
+    private fun initializeOrRestoreSession() {
+        startGameJob?.cancel()
+        startGameJob = viewModelScope.launch {
+            val saved = try {
+                repository.getOngoingGameOnce()
+            } catch (_: Throwable) {
+                null
+            }
+            if (saved != null && saved.movesUciCsv.isNotBlank() && restoreFromOngoingEntity(saved)) {
+                return@launch
+            }
+            launchNewGameInternal(GameSetupConfig())
+        }
+    }
+
+    private suspend fun restoreFromOngoingEntity(saved: OngoingGameEntity): Boolean {
+        val variant = runCatching { GameVariant.valueOf(saved.variant) }.getOrDefault(GameVariant.STANDARD)
+        val oppMode = runCatching { PlayOpponentMode.valueOf(saved.opponentMode) }.getOrDefault(PlayOpponentMode.VS_AI)
+        val pSide = saved.playerSide?.let { s -> runCatching { PieceColor.valueOf(s) }.getOrNull() }
+        val tc = TimeControl.fromLabel(saved.timeControlLabel)
+
+        val startBoard = runCatching { ChessBoard.fromFen(saved.startFen, variant, saved.chess960Pos) }
+            .getOrElse {
+                if (variant == GameVariant.FISCHER960) ChessBoard.fischer960(saved.chess960Pos) else ChessBoard.standard()
+            }
+
+        val uciList = saved.movesUciCsv.split("|").filter { it.isNotBlank() }
+        val boards = mutableListOf(startBoard)
+        val sans = mutableListOf<String>()
+        val squares = mutableListOf<Pair<Int, Int>>()
+        var curBoard = startBoard
+
+        for (uci in uciList) {
+            val legal = curBoard.generateLegalMoves()
+            val move = legal.firstOrNull { it.toUci() == uci } ?: break
+            val san = curBoard.toSan(move, legal)
+            curBoard = curBoard.makeMove(move)
+            boards.add(curBoard)
+            sans.add(san)
+            squares.add(move.from to move.to)
+        }
+
+        if (sans.isEmpty()) return false
+        val (termResult, termReason) = curBoard.evaluateTermination()
+        if (termResult != GameResult.IN_PROGRESS) {
+            repository.clearOngoingGame()
+            return false
+        }
+
+        val config = GameSetupConfig(
+            opponentMode = oppMode,
+            variant = variant,
+            timeControl = tc,
+            aiSkillLevel = saved.aiSkillLevel.coerceIn(1, 8),
+            chosenColor = pSide,
+            chess960Position = saved.chess960Pos,
+            customOpponentName = when (pSide) {
+                PieceColor.BLACK -> saved.whiteName
+                else -> saved.blackName
+            },
+            customOpponentRating = when (pSide) {
+                PieceColor.BLACK -> saved.whiteRating
+                else -> saved.blackRating
+            },
+            coachDavidEnabled = saved.coachDavidEnabled,
+            isRated = saved.isRated,
+            isBlindMode = saved.isBlindMode
+        )
+
+        val (eco, openName) = OpeningBook.identifyOpening(sans, variant, saved.chess960Pos)
+        val wCastled = curBoard.whiteCastleKingsideRookFile < 0 && curBoard.whiteCastleQueensideRookFile < 0
+        val bCastled = curBoard.blackCastleKingsideRookFile < 0 && curBoard.blackCastleQueensideRookFile < 0
+        val guides = computeCastleGuides(curBoard, wCastled, bCastled, pSide, enabled = true)
+
+        val profile = repository.profileFlow.first() ?: PlayerProfileEntity()
+        val formatKey = if (variant == GameVariant.FISCHER960) "FISCHER960" else tc.category.name
+        val formatGames = gamesForFormat(profile, formatKey)
+        val oppRating = if (pSide == PieceColor.BLACK) saved.whiteRating else saved.blackRating
+        val playerRating = if (pSide == PieceColor.BLACK) saved.blackRating else saved.whiteRating
+        val stakes = if (saved.isRated && oppMode != PlayOpponentMode.SPECTATOR && oppMode != PlayOpponentMode.PASS_AND_PLAY) {
+            RatingCalculator.calculateExpectedStakes(playerRating, oppRating, formatGames)
+        } else null
+
+        lastClockTickMs = System.currentTimeMillis()
+        _state.update { prev ->
+            prev.copy(
+                config = config,
+                board = curBoard,
+                startFen = saved.startFen,
+                chess960Pos = saved.chess960Pos,
+                playerSide = pSide,
+                whiteName = saved.whiteName,
+                blackName = saved.blackName,
+                whiteRating = saved.whiteRating,
+                blackRating = saved.blackRating,
+                whiteTimeMs = saved.whiteTimeMs.coerceAtLeast(1000L),
+                blackTimeMs = saved.blackTimeMs.coerceAtLeast(1000L),
+                flipped = saved.flipped,
+                selectedSquare = null,
+                legalMovesForSelected = emptyList(),
+                lastMoveFrom = squares.lastOrNull()?.first,
+                lastMoveTo = squares.lastOrNull()?.second,
+                sanHistory = sans,
+                boardHistory = boards,
+                moveSquaresHistory = squares,
+                moveUciHistory = uciList.take(sans.size),
+                reviewPly = null,
+                gameStartTimestampMs = saved.gameStartTimestampMs,
+                result = termResult,
+                termination = termReason,
+                openingEco = eco,
+                openingName = openName,
+                isAiThinking = false,
+                statusMessage = "Resumed open match (${sans.size} moves)",
+                pendingPromotion = null,
+                savedMatchId = null,
+                autoSavedHistoryId = saved.autoSavedHistoryId,
+                restoredFromCheckpoint = true,
+                whiteHasCastled = wCastled,
+                blackHasCastled = bCastled,
+                showCastleGuide = true,
+                castleGuides = guides,
+                preMatchStakes = stakes,
+                isLiveAnalysisEnabled = saved.isLiveAnalysisEnabled,
+                chatMessages = listOf(
+                    ChatMessage(
+                        sender = "Arbiter",
+                        text = "Open match restored cleanly (${sans.size} plies · $eco $openName).",
+                        isSelf = false
+                    )
+                )
+            )
+        }
+        startClockLoop()
+        maybeTriggerAiTurn()
+        if (saved.isLiveAnalysisEnabled) {
+            refreshAllLiveAnalysis()
+        }
+        return true
     }
 
     fun startNewGame(config: GameSetupConfig) {
@@ -295,13 +475,44 @@ class GameViewModel(
         lowTimeAlertedBlack = false
 
         startGameJob = viewModelScope.launch {
+            val prevTournamentMatchId = previous.config.tournamentMatchId
             if (previous.result == GameResult.IN_PROGRESS &&
+                prevTournamentMatchId != null &&
+                previous.sanHistory.isNotEmpty()
+            ) {
+                try {
+                    repository.saveTournamentMatchProgress(
+                        tournamentMatchId = prevTournamentMatchId,
+                        boardFen = previous.board.toFen(),
+                        movesSan = previous.sanHistory,
+                        whiteTimeMs = previous.whiteTimeMs,
+                        blackTimeMs = previous.blackTimeMs
+                    )
+                } catch (_: Throwable) {
+                }
+            } else if (previous.result == GameResult.IN_PROGRESS &&
                 previous.sanHistory.isNotEmpty() &&
                 previous.savedMatchId == null &&
                 previous.config.opponentMode != PlayOpponentMode.SPECTATOR
             ) {
-                persistMatchSnapshot(previous, GameResult.IN_PROGRESS, "Saved Early", isRated = false, accuracyPercent = 0.0)
+                persistMatchSnapshot(
+                    cur = previous,
+                    result = GameResult.IN_PROGRESS,
+                    terminationLabel = "Saved Early",
+                    isRated = false,
+                    accuracyPercent = 0.0,
+                    existingMatchId = previous.autoSavedHistoryId
+                )
             }
+            try {
+                repository.clearOngoingGame()
+            } catch (_: Throwable) {
+            }
+            launchNewGameInternal(config)
+        }
+    }
+
+    private suspend fun launchNewGameInternal(config: GameSetupConfig) {
 
             val profile = repository.profileFlow.first() ?: PlayerProfileEntity()
             val pos960 = if (config.variant == GameVariant.FISCHER960) {
@@ -309,12 +520,31 @@ class GameViewModel(
             } else {
                 Chess960.STANDARD_POSITION_NUMBER
             }
-            val startBoard = if (config.variant == GameVariant.FISCHER960) {
+            val startBoard = if (!config.initialFen.isNullOrBlank()) {
+                runCatching { ChessBoard.fromFen(config.initialFen, config.variant, pos960) }
+                    .getOrElse {
+                        if (config.variant == GameVariant.FISCHER960) ChessBoard.fischer960(pos960) else ChessBoard.standard()
+                    }
+            } else if (config.variant == GameVariant.FISCHER960) {
                 ChessBoard.fischer960(pos960)
             } else {
                 ChessBoard.standard()
             }
             val startFen = startBoard.toFen()
+
+            val boardList = mutableListOf(startBoard)
+            val validSans = mutableListOf<String>()
+            val validSquares = mutableListOf<Pair<Int, Int>>()
+            val validUcis = mutableListOf<String>()
+            var activeBoard = startBoard
+            for (sanToken in config.initialSanMoves) {
+                val mv = activeBoard.parseSan(sanToken) ?: break
+                validSans.add(activeBoard.toSan(mv))
+                validSquares.add(mv.from to mv.to)
+                validUcis.add(mv.toUci())
+                activeBoard = activeBoard.makeMove(mv)
+                boardList.add(activeBoard)
+            }
 
             val humanSide: PieceColor? = when (config.opponentMode) {
                 PlayOpponentMode.PASS_AND_PLAY, PlayOpponentMode.SPECTATOR -> null
@@ -355,13 +585,17 @@ class GameViewModel(
                 RatingCalculator.calculateExpectedStakes(playerRating, oppElo, formatGames)
             } else null
 
-            val initialMs = config.timeControl.initialSeconds * 1000L
+            val initialMs = if (config.timeControl.isUntimed) 0L else config.timeControl.initialSeconds * 1000L
+            val resolvedWhiteMs = config.initialWhiteTimeMs ?: initialMs
+            val resolvedBlackMs = config.initialBlackTimeMs ?: initialMs
             val now = System.currentTimeMillis()
-            val (eco, openName) = OpeningBook.identifyOpening(emptyList(), config.variant, pos960)
+            val (eco, openName) = OpeningBook.identifyOpening(validSans, config.variant, pos960)
+            val wCastled = activeBoard.whiteCastleKingsideRookFile < 0 && activeBoard.whiteCastleQueensideRookFile < 0
+            val bCastled = activeBoard.blackCastleKingsideRookFile < 0 && activeBoard.blackCastleQueensideRookFile < 0
             val initialGuides = computeCastleGuides(
-                board = startBoard,
-                whiteHasCastled = false,
-                blackHasCastled = false,
+                board = activeBoard,
+                whiteHasCastled = wCastled,
+                blackHasCastled = bCastled,
                 targetSide = humanSide,
                 enabled = true
             )
@@ -369,7 +603,7 @@ class GameViewModel(
             val initialCoach = if (config.coachDavidEnabled) {
                 CoachFeedback(
                     headline = "Coach David Active",
-                    message = "Coach David: Training mode on for ${config.variant.displayName} (${config.timeControl.label}). Play a move or tap Hint, Top 2 Moves, Lesson, or Plan!",
+                    message = "Coach David: Training mode on for ${config.variant.displayName} (${config.timeControl.label}). Play a move or tap Hint, Top 3 Moves, Threats, Lesson, or Plan!",
                     evalFormatted = "+0.00",
                     centipawnsWhite = 0,
                     mateIn = null,
@@ -381,7 +615,7 @@ class GameViewModel(
             _state.update { prev ->
                 prev.copy(
                     config = config,
-                    board = startBoard,
+                    board = activeBoard,
                     startFen = startFen,
                     chess960Pos = pos960,
                     playerSide = humanSide,
@@ -389,16 +623,17 @@ class GameViewModel(
                     blackName = bName,
                     whiteRating = wRating.toInt(),
                     blackRating = bRating.toInt(),
-                    whiteTimeMs = initialMs,
-                    blackTimeMs = initialMs,
+                    whiteTimeMs = resolvedWhiteMs,
+                    blackTimeMs = resolvedBlackMs,
                     flipped = humanSide == PieceColor.BLACK,
                     selectedSquare = null,
                     legalMovesForSelected = emptyList(),
-                    lastMoveFrom = null,
-                    lastMoveTo = null,
-                    sanHistory = emptyList(),
-                    boardHistory = listOf(startBoard),
-                    moveSquaresHistory = emptyList(),
+                    lastMoveFrom = validSquares.lastOrNull()?.first,
+                    lastMoveTo = validSquares.lastOrNull()?.second,
+                    sanHistory = validSans,
+                    boardHistory = boardList,
+                    moveSquaresHistory = validSquares,
+                    moveUciHistory = validUcis,
                     reviewPly = null,
                     moveStartTimestampMs = now,
                     gameStartTimestampMs = now,
@@ -407,17 +642,19 @@ class GameViewModel(
                     openingEco = eco,
                     openingName = openName,
                     isAiThinking = false,
-                    statusMessage = "",
+                    statusMessage = if (config.initialFen != null) "Loaded custom FEN position" else "",
                     pendingPromotion = null,
                     savedMatchId = null,
+                    autoSavedHistoryId = null,
+                    restoredFromCheckpoint = false,
                     drawOfferedByOpponent = false,
                     coachFeedback = initialCoach,
                     isCoachAnalyzing = false,
                     showCoachArrow = false,
                     coachArrowFrom = null,
                     coachArrowTo = null,
-                    whiteHasCastled = false,
-                    blackHasCastled = false,
+                    whiteHasCastled = wCastled,
+                    blackHasCastled = bCastled,
                     showCastleGuide = true,
                     castleGuides = initialGuides,
                     preMatchStakes = stakes,
@@ -430,6 +667,7 @@ class GameViewModel(
                     isLiveEvalRunning = false,
                     liveEval = null,
                     liveAnalyzedMoves = emptyList(),
+                    isClockPaused = false,
                     blindfoldHidePieces = false,
                     blindAnnouncement = if (config.isBlindMode) {
                         val sideLabel = if (humanSide == PieceColor.BLACK) "Black" else "White"
@@ -441,12 +679,14 @@ class GameViewModel(
                             text = when {
                                 config.isBlindMode ->
                                     "Blind Audio Chess active (${config.variant.displayName}, ${config.timeControl.label}). Voice narration & TalkBack enabled."
+                                config.opponentMode == PlayOpponentMode.TOURNAMENT ->
+                                    "Tournament Table live (${config.variant.displayName}, ${config.timeControl.label})."
                                 config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND ->
                                     "Bluetooth match live (${config.variant.displayName}, ${config.timeControl.label})."
                                 config.variant == GameVariant.FISCHER960 ->
                                     "Chess960 Position #$pos960 initialized. Arrows show castling targets until you castle!"
                                 else ->
-                                    "${config.timeControl.label} ${config.timeControl.category.displayName} ${if (config.isRated) "Rated" else "Casual"} match started."
+                                    "${config.timeControl.label} ${if (config.timeControl.isUntimed) "" else config.timeControl.category.displayName} ${if (config.isRated) "Rated" else "Casual"} match started."
                             },
                             isSelf = false
                         )
@@ -463,24 +703,234 @@ class GameViewModel(
 
             startClockLoop()
             maybeTriggerAiTurn()
+    }
+
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        soundPlayer.setAppForeground(false)
+        chessMoveNotifier.setAppForeground(false)
+        val cur = _state.value
+        if (cur.result == GameResult.IN_PROGRESS && cur.sanHistory.isNotEmpty()) {
+            scheduleAutoSaveAndCheckpoint(cur)
+        }
+    }
+
+    fun onAppForegrounded() {
+        isAppInForeground = true
+        soundPlayer.setAppForeground(true)
+        chessMoveNotifier.setAppForeground(true)
+        lastClockTickMs = System.currentTimeMillis()
+        val cur = _state.value
+        if (cur.result == GameResult.IN_PROGRESS) {
+            if (clockJob?.isActive != true) {
+                startClockLoop()
+            }
+            val aiShouldAct = when (cur.config.opponentMode) {
+                PlayOpponentMode.SPECTATOR -> true
+                PlayOpponentMode.VS_AI, PlayOpponentMode.TOURNAMENT -> cur.board.sideToMove != cur.playerSide
+                else -> false
+            }
+            if (aiShouldAct && aiJob?.isActive != true && !cur.isClockPaused) {
+                _state.update { it.copy(isAiThinking = false) }
+                maybeTriggerAiTurn()
+            }
+        }
+    }
+
+    fun clearRestoredFlag() {
+        if (_state.value.restoredFromCheckpoint) {
+            _state.update { it.copy(restoredFromCheckpoint = false) }
+        }
+    }
+
+    fun detachDeletedMatch(matchId: Long) {
+        _state.update { cur ->
+            if (cur.autoSavedHistoryId == matchId || cur.savedMatchId == matchId) {
+                cur.copy(
+                    autoSavedHistoryId = if (cur.autoSavedHistoryId == matchId) null else cur.autoSavedHistoryId,
+                    savedMatchId = if (cur.savedMatchId == matchId) null else cur.savedMatchId
+                )
+            } else cur
+        }
+    }
+
+    fun resumeFromMatchHistory(match: MatchHistoryEntity): Boolean {
+        if (match.result != GameResult.IN_PROGRESS.name) return false
+        val sanTokens = match.movesSanCsv.split("|").filter { it.isNotBlank() }
+        if (sanTokens.isEmpty()) return false
+        val variant = runCatching { GameVariant.valueOf(match.variant) }.getOrDefault(GameVariant.STANDARD)
+        val startBoard = runCatching { ChessBoard.fromFen(match.startFen, variant, match.chess960Position) }
+            .getOrElse { ChessBoard.standard() }
+
+        val boards = mutableListOf(startBoard)
+        val ucis = mutableListOf<String>()
+        val squares = mutableListOf<Pair<Int, Int>>()
+        val sans = mutableListOf<String>()
+        var curBoard = startBoard
+
+        for (san in sanTokens) {
+            val legal = curBoard.generateLegalMoves()
+            val cleanTarget = san.trim()
+            val found = legal.firstOrNull { curBoard.toSan(it, legal) == cleanTarget } ?: break
+            curBoard = curBoard.makeMove(found)
+            boards.add(curBoard)
+            ucis.add(found.toUci())
+            squares.add(found.from to found.to)
+            sans.add(cleanTarget)
+        }
+        if (sans.isEmpty()) return false
+
+        clockJob?.cancel()
+        aiJob?.cancel()
+        coachJob?.cancel()
+        liveEvalJob?.cancel()
+        conditionalJob?.cancel()
+        startGameJob?.cancel()
+
+        val playerSide = when (match.playerSide) {
+            "WHITE" -> PieceColor.WHITE
+            "BLACK" -> PieceColor.BLACK
+            else -> null
+        }
+        val oppMode = if (playerSide == null) PlayOpponentMode.PASS_AND_PLAY else PlayOpponentMode.VS_AI
+        val tc = TimeControl.fromLabel(match.timeControlLabel)
+        val oppRating = if (playerSide == PieceColor.BLACK) match.whiteRatingBefore else match.blackRatingBefore
+        val oppName = if (playerSide == PieceColor.BLACK) match.whiteName else match.blackName
+        val config = GameSetupConfig(
+            opponentMode = oppMode,
+            variant = variant,
+            timeControl = tc,
+            aiSkillLevel = RatingCalculator.skillLevelForElo(oppRating),
+            chosenColor = playerSide,
+            chess960Position = match.chess960Position,
+            customOpponentName = oppName,
+            customOpponentRating = oppRating,
+            isRated = false
+        )
+        val wCastled = curBoard.whiteCastleKingsideRookFile < 0 && curBoard.whiteCastleQueensideRookFile < 0
+        val bCastled = curBoard.blackCastleKingsideRookFile < 0 && curBoard.blackCastleQueensideRookFile < 0
+        val (termResult, termReason) = curBoard.evaluateTermination()
+        lastClockTickMs = System.currentTimeMillis()
+        _state.update { prev ->
+            prev.copy(
+                config = config,
+                board = curBoard,
+                startFen = match.startFen,
+                chess960Pos = match.chess960Position,
+                playerSide = playerSide,
+                whiteName = match.whiteName,
+                blackName = match.blackName,
+                whiteRating = match.whiteRatingBefore,
+                blackRating = match.blackRatingBefore,
+                whiteTimeMs = tc.initialSeconds * 1000L,
+                blackTimeMs = tc.initialSeconds * 1000L,
+                flipped = playerSide == PieceColor.BLACK,
+                selectedSquare = null,
+                legalMovesForSelected = emptyList(),
+                lastMoveFrom = squares.lastOrNull()?.first,
+                lastMoveTo = squares.lastOrNull()?.second,
+                sanHistory = sans,
+                boardHistory = boards,
+                moveSquaresHistory = squares,
+                moveUciHistory = ucis,
+                reviewPly = null,
+                result = termResult,
+                termination = termReason,
+                openingEco = match.openingEco,
+                openingName = match.openingName,
+                isAiThinking = false,
+                savedMatchId = null,
+                autoSavedHistoryId = match.id,
+                restoredFromCheckpoint = false,
+                whiteHasCastled = wCastled,
+                blackHasCastled = bCastled,
+                castleGuides = computeCastleGuides(curBoard, wCastled, bCastled, playerSide, prev.showCastleGuide),
+                statusMessage = "Resumed from Match History (${sans.size} moves)"
+            )
+        }
+        scheduleAutoSaveAndCheckpoint(_state.value)
+        startClockLoop()
+        maybeTriggerAiTurn()
+        return true
+    }
+
+    fun toggleClockPaused() {
+        val cur = _state.value
+        if (cur.result != GameResult.IN_PROGRESS) return
+        val nextPaused = !cur.isClockPaused
+        if (nextPaused) {
+            aiJob?.cancel()
+            coachVoiceEngine?.stop()
+        } else {
+            lastClockTickMs = System.currentTimeMillis()
+        }
+        _state.update { state ->
+            state.copy(
+                isClockPaused = nextPaused,
+                isAiThinking = if (nextPaused) false else state.isAiThinking,
+                selectedSquare = if (nextPaused) null else state.selectedSquare,
+                legalMovesForSelected = if (nextPaused) emptyList() else state.legalMovesForSelected,
+                statusMessage = if (nextPaused) "Game paused — tap Resume to continue" else "Game resumed"
+            )
+        }
+        scheduleAutoSaveAndCheckpoint(_state.value)
+        if (!nextPaused) {
+            maybeTriggerAiTurn()
+        }
+    }
+
+    fun setGamePaused(paused: Boolean) {
+        if (_state.value.isClockPaused != paused) {
+            toggleClockPaused()
+        }
+    }
+
+    fun addBonusClockSeconds(seconds: Long = 15L) {
+        if (seconds <= 0L) return
+        _state.update { cur ->
+            if (cur.result != GameResult.IN_PROGRESS || cur.config.timeControl.isUntimed) return@update cur
+            val targetSide = cur.playerSide ?: cur.board.sideToMove
+            if (targetSide == PieceColor.WHITE) {
+                cur.copy(
+                    whiteTimeMs = cur.whiteTimeMs + seconds * 1000L,
+                    statusMessage = "+${seconds}s added to White clock"
+                )
+            } else {
+                cur.copy(
+                    blackTimeMs = cur.blackTimeMs + seconds * 1000L,
+                    statusMessage = "+${seconds}s added to Black clock"
+                )
+            }
         }
     }
 
     private fun startClockLoop() {
         clockJob?.cancel()
         clockJob = viewModelScope.launch {
-            var lastTick = System.currentTimeMillis()
+            lastClockTickMs = System.currentTimeMillis()
             while (true) {
                 delay(100L)
                 val now = System.currentTimeMillis()
-                val elapsed = now - lastTick
-                lastTick = now
+                val rawElapsed = (now - lastClockTickMs).coerceAtLeast(0L)
+                lastClockTickMs = now
 
                 val cur = _state.value
                 if (cur.result != GameResult.IN_PROGRESS) break
+                if (cur.config.timeControl.isUntimed || cur.isClockPaused) {
+                    continue
+                }
                 if (cur.sanHistory.isEmpty() && cur.config.opponentMode != PlayOpponentMode.SPECTATOR) {
                     continue
                 }
+
+                // Pause human clock while minimized/using other apps (non-Bluetooth) so returning never insta-timeouts
+                val isHumanTurn = cur.playerSide == null || cur.board.sideToMove == cur.playerSide
+                if (!isAppInForeground && isHumanTurn && cur.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND) {
+                    continue
+                }
+
+                // Cap single-tick delta across OS sleep / Doze freeze so returning never wipes out the clock
+                val elapsed = if (rawElapsed > 2_500L) 200L else rawElapsed
 
                 if (cur.board.sideToMove == PieceColor.WHITE) {
                     val remaining = (cur.whiteTimeMs - elapsed).coerceAtLeast(0L)
@@ -490,7 +940,7 @@ class GameViewModel(
                         cur.config.opponentMode != PlayOpponentMode.SPECTATOR
                     ) {
                         lowTimeAlertedWhite = true
-                        soundPlayer.play(SoundEffect.LOW_TIME, soundEnabled)
+                        soundPlayer.play(SoundEffect.LOW_TIME, soundEnabled, vibrate = vibrationEnabled)
                     }
                     if (remaining == 0L) {
                         finishGame(GameResult.BLACK_WIN, TerminationReason.TIMEOUT)
@@ -504,7 +954,7 @@ class GameViewModel(
                         cur.config.opponentMode != PlayOpponentMode.SPECTATOR
                     ) {
                         lowTimeAlertedBlack = true
-                        soundPlayer.play(SoundEffect.LOW_TIME, soundEnabled)
+                        soundPlayer.play(SoundEffect.LOW_TIME, soundEnabled, vibrate = vibrationEnabled)
                     }
                     if (remaining == 0L) {
                         finishGame(GameResult.WHITE_WIN, TerminationReason.TIMEOUT)
@@ -519,11 +969,62 @@ class GameViewModel(
         _state.update { cur ->
             val maxPly = cur.sanHistory.size
             val clamped = ply.coerceIn(0, maxPly)
+            val boardAtPly = cur.boardHistory.getOrNull(clamped) ?: cur.board
+            val nextExplorer = if (cur.showOpeningExplorer) {
+                OpeningExplorer.lookup(boardAtPly, cur.config.variant, cur.chess960Pos)
+            } else cur.openingExplorerPosition
             cur.copy(
                 reviewPly = if (clamped >= maxPly) null else clamped,
                 selectedSquare = null,
-                legalMovesForSelected = emptyList()
+                legalMovesForSelected = emptyList(),
+                openingExplorerPosition = nextExplorer
             )
+        }
+    }
+
+    fun movePiece(fromSq: Int, toSq: Int) {
+        if (fromSq == toSq) {
+            onSquareTapped(fromSq)
+            return
+        }
+        val cur = _state.value
+        if (cur.isReviewingHistory) {
+            _state.update { it.copy(reviewPly = null, selectedSquare = null, legalMovesForSelected = emptyList()) }
+        }
+        val live = _state.value
+        if (live.result != GameResult.IN_PROGRESS) return
+        if (live.isClockPaused) {
+            _state.update { it.copy(statusMessage = "Game is paused — tap Resume to continue") }
+            return
+        }
+        if (live.pendingPromotion != null) return
+        if (live.config.opponentMode == PlayOpponentMode.SPECTATOR) return
+        if (live.playerSide != null && live.board.sideToMove != live.playerSide) return
+
+        val piece = live.board.pieceAt(fromSq) ?: return
+        if (piece.color != live.board.sideToMove) return
+
+        val legalFrom = live.board.generateLegalMovesFrom(fromSq)
+        val matching = legalFrom.filter {
+            it.to == toSq || (it.isCastling && it.castleRookFrom == toSq)
+        }
+        if (matching.isEmpty()) return
+
+        if (matching.size > 1 && matching.any { it.promotion != null }) {
+            if (autoPromoteQueen) {
+                val queenMove = matching.first { it.promotion == PieceType.QUEEN }
+                executeMove(queenMove)
+            } else {
+                _state.update {
+                    it.copy(
+                        selectedSquare = fromSq,
+                        legalMovesForSelected = legalFrom,
+                        pendingPromotion = PendingPromotion(fromSq, matching[0].to)
+                    )
+                }
+            }
+        } else {
+            executeMove(matching[0])
         }
     }
 
@@ -543,6 +1044,10 @@ class GameViewModel(
             return
         }
         if (cur.result != GameResult.IN_PROGRESS) return
+        if (cur.isClockPaused) {
+            _state.update { it.copy(statusMessage = "Game is paused — tap Resume to continue") }
+            return
+        }
         if (cur.pendingPromotion != null) return
         if (cur.config.opponentMode == PlayOpponentMode.SPECTATOR) return
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return
@@ -649,23 +1154,23 @@ class GameViewModel(
 
         when {
             termReason == TerminationReason.CHECKMATE ->
-                soundPlayer.play(SoundEffect.CHECKMATE, soundEnabled)
+                soundPlayer.play(SoundEffect.CHECKMATE, soundEnabled, vibrate = vibrationEnabled)
             termResult == GameResult.DRAW ->
-                soundPlayer.play(SoundEffect.DRAW, soundEnabled)
+                soundPlayer.play(SoundEffect.DRAW, soundEnabled, vibrate = vibrationEnabled)
             termResult != GameResult.IN_PROGRESS ->
-                soundPlayer.play(SoundEffect.GAME_END, soundEnabled)
+                soundPlayer.play(SoundEffect.GAME_END, soundEnabled, vibrate = vibrationEnabled)
             isCheck ->
-                soundPlayer.play(SoundEffect.CHECK, soundEnabled)
+                soundPlayer.play(SoundEffect.CHECK, soundEnabled, vibrate = vibrationEnabled)
             move.isCastling ->
-                soundPlayer.play(SoundEffect.CASTLE, soundEnabled)
+                soundPlayer.play(SoundEffect.CASTLE, soundEnabled, vibrate = vibrationEnabled)
             move.promotion != null ->
-                soundPlayer.play(SoundEffect.PROMOTE, soundEnabled)
+                soundPlayer.play(SoundEffect.PROMOTE, soundEnabled, vibrate = vibrationEnabled)
             isCapture ->
-                soundPlayer.play(SoundEffect.CAPTURE, soundEnabled)
+                soundPlayer.play(SoundEffect.CAPTURE, soundEnabled, vibrate = vibrationEnabled)
             wasOpponentMove ->
-                soundPlayer.play(SoundEffect.OPPONENT_MOVE, soundEnabled)
+                soundPlayer.play(SoundEffect.OPPONENT_MOVE, soundEnabled, vibrate = vibrationEnabled)
             else ->
-                soundPlayer.play(SoundEffect.MOVE, soundEnabled)
+                soundPlayer.play(SoundEffect.MOVE, soundEnabled, vibrate = vibrationEnabled)
         }
 
         // Evaluate Conditional Move match if this was the opponent's move
@@ -709,6 +1214,7 @@ class GameViewModel(
                 sanHistory = newSanHistory,
                 boardHistory = it.boardHistory + nextBoard,
                 moveSquaresHistory = it.moveSquaresHistory + (move.from to move.to),
+                moveUciHistory = it.moveUciHistory + move.toUci(),
                 reviewPly = if (wasOpponentMove && it.isReviewingHistory) it.reviewPly else null,
                 whiteTimeMs = nextWhiteMs,
                 blackTimeMs = nextBlackMs,
@@ -724,12 +1230,32 @@ class GameViewModel(
                 conditionalMoves = nextConditionalList,
                 conditionalStatusNotice = nextConditionalNotice,
                 blindAnnouncement = blindMoveSpoken,
+                openingExplorerPosition = if (it.showOpeningExplorer) {
+                    OpeningExplorer.lookup(nextBoard, cur.config.variant, cur.chess960Pos)
+                } else it.openingExplorerPosition,
                 statusMessage = when {
                     move.isCastling && cur.config.variant == GameVariant.FISCHER960 ->
                         "Castled! Chess960 castling guide turned off."
                     isCheck && termResult == GameResult.IN_PROGRESS -> "Check!"
                     else -> ""
                 }
+            )
+        }
+
+        val shouldNotify = wasOpponentMove ||
+            cur.config.opponentMode == PlayOpponentMode.SPECTATOR ||
+            termReason == TerminationReason.CHECKMATE ||
+            termResult != GameResult.IN_PROGRESS
+        if (shouldNotify) {
+            val moverName = if (boardBefore.sideToMove == PieceColor.WHITE) cur.whiteName else cur.blackName
+            val nextTurnLabel = if (nextBoard.sideToMove == PieceColor.WHITE) "White" else "Black"
+            chessMoveNotifier.notifyOpponentOrEndIfMinimized(
+                opponentName = moverName,
+                moveSan = san,
+                nextTurnLabel = nextTurnLabel,
+                isCheck = isCheck,
+                gameOverResult = termResult,
+                termination = termReason
             )
         }
 
@@ -756,6 +1282,8 @@ class GameViewModel(
             return
         }
 
+        scheduleAutoSaveAndCheckpoint(_state.value)
+
         if (triggeredConditional != null) {
             conditionalJob?.cancel()
             conditionalJob = viewModelScope.launch {
@@ -771,6 +1299,85 @@ class GameViewModel(
             }
         } else {
             maybeTriggerAiTurn()
+        }
+    }
+
+    private fun scheduleAutoSaveAndCheckpoint(snapshot: ActiveGameState) {
+        if (snapshot.result != GameResult.IN_PROGRESS || snapshot.sanHistory.isEmpty()) return
+        viewModelScope.launch(NonCancellable) {
+            persistMutex.withLock {
+                val latest = _state.value
+                if (latest.result != GameResult.IN_PROGRESS || latest.sanHistory.isEmpty()) return@withLock
+                val checkpoint = OngoingGameEntity(
+                    id = 1,
+                    startFen = latest.startFen,
+                    movesUciCsv = latest.moveUciHistory.joinToString("|"),
+                    movesSanCsv = latest.sanHistory.joinToString("|"),
+                    variant = latest.config.variant.name,
+                    opponentMode = latest.config.opponentMode.name,
+                    chess960Pos = latest.chess960Pos,
+                    playerSide = latest.playerSide?.name,
+                    whiteName = latest.whiteName,
+                    blackName = latest.blackName,
+                    whiteRating = latest.whiteRating,
+                    blackRating = latest.blackRating,
+                    whiteTimeMs = latest.whiteTimeMs,
+                    blackTimeMs = latest.blackTimeMs,
+                    timeControlLabel = latest.config.timeControl.label,
+                    aiSkillLevel = latest.config.aiSkillLevel,
+                    isRated = latest.config.isRated,
+                    coachDavidEnabled = latest.config.coachDavidEnabled,
+                    isBlindMode = latest.config.isBlindMode,
+                    isLiveAnalysisEnabled = latest.isLiveAnalysisEnabled,
+                    flipped = latest.flipped,
+                    autoSavedHistoryId = latest.autoSavedHistoryId,
+                    gameStartTimestampMs = latest.gameStartTimestampMs
+                )
+                try {
+                    repository.saveOngoingGame(checkpoint)
+                    if (latest.config.opponentMode != PlayOpponentMode.SPECTATOR) {
+                        val durationSec = ((System.currentTimeMillis() - latest.gameStartTimestampMs) / 1000L).coerceAtLeast(1L)
+                        val pgn = ChessBoard.buildPgn(
+                            event = "Grandmaster Auto-Saved",
+                            whiteName = latest.whiteName,
+                            blackName = latest.blackName,
+                            whiteElo = latest.whiteRating,
+                            blackElo = latest.blackRating,
+                            result = GameResult.IN_PROGRESS,
+                            variant = latest.config.variant,
+                            startFen = latest.startFen,
+                            sanMoves = latest.sanHistory,
+                            dateStr = LocalDate.now().toString().replace('-', '.'),
+                            opening = "${latest.openingEco} ${latest.openingName}"
+                        )
+                        val historyId = repository.upsertAutoSavedMatch(
+                            existingMatchId = latest.autoSavedHistoryId,
+                            whiteName = latest.whiteName,
+                            blackName = latest.blackName,
+                            whiteRating = latest.whiteRating,
+                            blackRating = latest.blackRating,
+                            playerSide = latest.playerSide,
+                            variant = latest.config.variant,
+                            category = latest.config.timeControl.category,
+                            timeControlLabel = latest.config.timeControl.label,
+                            chess960Position = latest.chess960Pos,
+                            openingEco = latest.openingEco,
+                            openingName = latest.openingName,
+                            movesSan = latest.sanHistory,
+                            startFen = latest.startFen,
+                            finalFen = latest.board.toFen(),
+                            durationSeconds = durationSec,
+                            pgnText = pgn
+                        )
+                        if (latest.autoSavedHistoryId != historyId) {
+                            _state.update { it.copy(autoSavedHistoryId = historyId) }
+                            repository.saveOngoingGame(checkpoint.copy(autoSavedHistoryId = historyId))
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Ignore DB errors if test database already closed during teardown
+                }
+            }
         }
     }
 
@@ -882,10 +1489,10 @@ class GameViewModel(
                 showCoachArrow = if (!nextEnabled) false else it.showCoachArrow,
                 coachArrowFrom = if (!nextEnabled) null else it.coachArrowFrom,
                 coachArrowTo = if (!nextEnabled) null else it.coachArrowTo,
-                coachFeedback = if (nextEnabled && it.coachFeedback == null) {
+                    coachFeedback = if (nextEnabled && it.coachFeedback == null) {
                     CoachFeedback(
                         headline = "Coach David Joined",
-                        message = "Coach David: I'm analyzing live alongside you. Ask for a Hint, Top 2 Moves, Lesson, or Strategic Plan anytime!",
+                        message = "Coach David: I'm analyzing live alongside you at GM depth. Ask for a Hint, Top 3 Moves, Threats, Lesson, or Strategic Plan anytime!",
                         evalFormatted = "+0.00",
                         centipawnsWhite = 0,
                         mateIn = null,
@@ -926,6 +1533,74 @@ class GameViewModel(
             }
             if (coachVoiceEnabled) {
                 coachVoiceEngine?.speak(feedback.message)
+            }
+        }
+    }
+
+    fun playCoachBestMove(): Boolean {
+        val cur = _state.value
+        if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused || cur.isReviewingHistory) return false
+        if (cur.config.opponentMode == PlayOpponentMode.TOURNAMENT ||
+            cur.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND ||
+            cur.config.opponentMode == PlayOpponentMode.SPECTATOR
+        ) return false
+        if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return false
+
+        val fb = cur.coachFeedback ?: return false
+        val legal = cur.board.generateLegalMoves()
+        val move = when {
+            fb.bestMoveFrom != null && fb.bestMoveTo != null ->
+                legal.firstOrNull { it.from == fb.bestMoveFrom && it.to == fb.bestMoveTo }
+            fb.bestMoveSan.isNotBlank() ->
+                cur.board.parseSan(fb.bestMoveSan)
+            else -> null
+        } ?: return false
+        executeMove(move)
+        return true
+    }
+
+    fun setAiSkillLevel(skillLevel: Int, customElo: Int? = null) {
+        val clampedSkill = skillLevel.coerceIn(1, 8)
+        val resolvedElo = (customElo ?: RatingCalculator.eloForSkillLevel(clampedSkill)).coerceIn(600, 2450)
+        val newOppName = "Grandmaster AI Lv.$clampedSkill"
+
+        viewModelScope.launch {
+            val profile = try {
+                repository.profileFlow.first()
+            } catch (_: Throwable) {
+                null
+            } ?: PlayerProfileEntity()
+
+            _state.update { cur ->
+                val formatKey = if (cur.config.variant == GameVariant.FISCHER960) "FISCHER960"
+                else cur.config.timeControl.category.name
+                val playerRating = ratingForFormat(profile, formatKey)
+                val formatGames = gamesForFormat(profile, formatKey)
+                val updatedStakes = if (cur.config.isRated &&
+                    cur.config.opponentMode != PlayOpponentMode.SPECTATOR &&
+                    cur.config.opponentMode != PlayOpponentMode.PASS_AND_PLAY
+                ) {
+                    RatingCalculator.calculateExpectedStakes(playerRating, resolvedElo, formatGames)
+                } else cur.preMatchStakes
+
+                val updatedWhiteName = if (cur.playerSide == PieceColor.BLACK) newOppName else cur.whiteName
+                val updatedBlackName = if (cur.playerSide == PieceColor.WHITE) newOppName else cur.blackName
+                val updatedWhiteRating = if (cur.playerSide == PieceColor.BLACK) resolvedElo else cur.whiteRating
+                val updatedBlackRating = if (cur.playerSide == PieceColor.WHITE) resolvedElo else cur.blackRating
+
+                cur.copy(
+                    config = cur.config.copy(
+                        aiSkillLevel = clampedSkill,
+                        customOpponentRating = resolvedElo,
+                        customOpponentName = newOppName
+                    ),
+                    whiteName = updatedWhiteName,
+                    blackName = updatedBlackName,
+                    whiteRating = updatedWhiteRating,
+                    blackRating = updatedBlackRating,
+                    preMatchStakes = updatedStakes,
+                    statusMessage = "AI Skill updated to Lv.$clampedSkill ($resolvedElo Elo)"
+                )
             }
         }
     }
@@ -1051,7 +1726,7 @@ class GameViewModel(
 
     fun executeBlindMove(move: Move) {
         val cur = _state.value
-        if (cur.result != GameResult.IN_PROGRESS) return
+        if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused) return
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return
         val legal = cur.board.generateLegalMoves()
         val resolved = legal.firstOrNull { it.toUci() == move.toUci() } ?: return
@@ -1060,7 +1735,7 @@ class GameViewModel(
 
     fun submitSpokenOrTypedMove(transcript: String): Boolean {
         val cur = _state.value
-        if (cur.result != GameResult.IN_PROGRESS) return false
+        if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused) return false
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return false
         val move = VoiceMoveParser.parseSpokenMove(transcript, cur.board)
         if (move != null) {
@@ -1254,16 +1929,20 @@ class GameViewModel(
             return
         }
         viewModelScope.launch {
-            val id = persistMatchSnapshot(
-                cur = cur,
-                result = cur.result,
-                terminationLabel = if (cur.result == GameResult.IN_PROGRESS) "Saved In Progress" else cur.termination.label,
-                isRated = false,
-                accuracyPercent = 0.0
-            )
+            val id = persistMutex.withLock {
+                persistMatchSnapshot(
+                    cur = cur,
+                    result = cur.result,
+                    terminationLabel = if (cur.result == GameResult.IN_PROGRESS) "Saved In Progress" else cur.termination.label,
+                    isRated = false,
+                    accuracyPercent = 0.0,
+                    existingMatchId = cur.autoSavedHistoryId
+                )
+            }
             _state.update {
                 it.copy(
                     savedMatchId = id,
+                    autoSavedHistoryId = id,
                     statusMessage = "Match saved to History (#$id)"
                 )
             }
@@ -1272,7 +1951,7 @@ class GameViewModel(
 
     private fun maybeTriggerAiTurn() {
         val cur = _state.value
-        if (cur.result != GameResult.IN_PROGRESS) return
+        if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused) return
         val shouldAiMove = when (cur.config.opponentMode) {
             PlayOpponentMode.PASS_AND_PLAY, PlayOpponentMode.BLUETOOTH_FRIEND -> false
             PlayOpponentMode.SPECTATOR -> true
@@ -1286,7 +1965,7 @@ class GameViewModel(
             val delayMs = if (cur.config.opponentMode == PlayOpponentMode.SPECTATOR) 550L else 220L
             delay(delayMs)
             val snapshot = _state.value
-            if (snapshot.result != GameResult.IN_PROGRESS) {
+            if (snapshot.result != GameResult.IN_PROGRESS || snapshot.isClockPaused) {
                 _state.update { it.copy(isAiThinking = false) }
                 return@launch
             }
@@ -1295,7 +1974,7 @@ class GameViewModel(
                 engine.chooseMoveForSkill(snapshot.board, skill, timeLimitMs = 850L)
             }
             _state.update { it.copy(isAiThinking = false) }
-            if (best != null) {
+            if (best != null && !_state.value.isClockPaused) {
                 executeMove(best)
             }
         }
@@ -1376,6 +2055,7 @@ class GameViewModel(
         val newBoardHistory = cur.boardHistory.dropLast(stepsBack)
         val newSanHistory = cur.sanHistory.dropLast(stepsBack)
         val newMoveSquares = cur.moveSquaresHistory.dropLast(stepsBack)
+        val newMoveUcis = cur.moveUciHistory.dropLast(stepsBack)
         val rolledBoard = newBoardHistory.last()
         val (eco, openName) = OpeningBook.identifyOpening(newSanHistory, cur.config.variant, cur.chess960Pos)
 
@@ -1388,6 +2068,7 @@ class GameViewModel(
                 boardHistory = newBoardHistory,
                 sanHistory = newSanHistory,
                 moveSquaresHistory = newMoveSquares,
+                moveUciHistory = newMoveUcis,
                 liveAnalyzedMoves = cur.liveAnalyzedMoves.take(newSanHistory.size),
                 reviewPly = null,
                 selectedSquare = null,
@@ -1407,9 +2088,42 @@ class GameViewModel(
                 statusMessage = "Undo applied (${newSanHistory.size} plies)"
             )
         }
+        if (newSanHistory.isEmpty()) {
+            viewModelScope.launch(NonCancellable) {
+                persistMutex.withLock {
+                    try { repository.clearOngoingGame() } catch (_: Throwable) {}
+                }
+            }
+        } else {
+            scheduleAutoSaveAndCheckpoint(_state.value)
+        }
         if (cur.isLiveAnalysisEnabled) {
             refreshAllLiveAnalysis()
         }
+        if (cur.showOpeningExplorer) {
+            _state.update {
+                it.copy(openingExplorerPosition = OpeningExplorer.lookup(rolledBoard, cur.config.variant, cur.chess960Pos))
+            }
+        }
+    }
+
+    fun toggleOpeningExplorer() {
+        _state.update { cur ->
+            val nextShow = !cur.showOpeningExplorer
+            val explorer = if (nextShow) {
+                OpeningExplorer.lookup(cur.displayedBoard, cur.config.variant, cur.chess960Pos)
+            } else cur.openingExplorerPosition
+            cur.copy(showOpeningExplorer = nextShow, openingExplorerPosition = explorer)
+        }
+    }
+
+    fun playExplorerMoveInGame(san: String) {
+        val cur = _state.value
+        if (cur.result != GameResult.IN_PROGRESS || cur.isReviewingHistory || cur.isClockPaused) return
+        if (cur.config.opponentMode == PlayOpponentMode.SPECTATOR) return
+        if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return
+        val move = cur.board.parseSan(san) ?: return
+        executeMove(move)
     }
 
     fun toggleLiveAnalysis() {
@@ -1572,11 +2286,26 @@ class GameViewModel(
         conditionalJob?.cancel()
         if (playEndSound) {
             val endSound = if (result == GameResult.DRAW) SoundEffect.DRAW else SoundEffect.GAME_END
-            soundPlayer.play(endSound, soundEnabled)
+            soundPlayer.play(endSound, soundEnabled, vibrate = vibrationEnabled)
         }
 
         val cur = _state.value
         if (cur.result != GameResult.IN_PROGRESS) return
+        if (!isAppInForeground && playEndSound) {
+            val oppName = when (cur.playerSide) {
+                PieceColor.WHITE -> cur.blackName
+                PieceColor.BLACK -> cur.whiteName
+                null -> cur.blackName
+            }
+            chessMoveNotifier.notifyOpponentOrEndIfMinimized(
+                opponentName = oppName,
+                moveSan = cur.sanHistory.lastOrNull() ?: "",
+                nextTurnLabel = "",
+                isCheck = false,
+                gameOverResult = result,
+                termination = reason
+            )
+        }
         if (!skipBtNotify && cur.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND && reason == TerminationReason.RESIGNATION) {
             val sender = if (cur.playerSide == PieceColor.WHITE) cur.whiteName else cur.blackName
             bluetoothManager?.sendPacket(BtPacket.ResignSync(sender))
@@ -1593,7 +2322,7 @@ class GameViewModel(
             )
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(NonCancellable) {
             val isRatedGame = cur.config.isRated &&
                 cur.config.opponentMode != PlayOpponentMode.SPECTATOR &&
                 cur.config.opponentMode != PlayOpponentMode.PASS_AND_PLAY
@@ -1602,13 +2331,17 @@ class GameViewModel(
                 estimateMatchAccuracy(cur.boardHistory, cur.sanHistory, cur.playerSide)
             }
 
-            val matchId = persistMatchSnapshot(
-                cur = cur,
-                result = result,
-                terminationLabel = reason.label,
-                isRated = isRatedGame,
-                accuracyPercent = accuracy
-            )
+            val matchId = persistMutex.withLock {
+                try { repository.clearOngoingGame() } catch (_: Throwable) {}
+                persistMatchSnapshot(
+                    cur = cur,
+                    result = result,
+                    terminationLabel = reason.label,
+                    isRated = isRatedGame,
+                    accuracyPercent = accuracy,
+                    existingMatchId = cur.autoSavedHistoryId
+                )
+            }
             val saved = withContext(NonCancellable) { repository.getMatchById(matchId) }
             val wDelta = saved?.let { it.whiteRatingAfter - it.whiteRatingBefore }
             val bDelta = saved?.let { it.blackRatingAfter - it.blackRatingBefore }
@@ -1628,6 +2361,7 @@ class GameViewModel(
             _state.update {
                 it.copy(
                     savedMatchId = matchId,
+                    autoSavedHistoryId = matchId,
                     whiteRatingDelta = wDelta,
                     blackRatingDelta = bDelta,
                     postGameAccuracy = if (cur.sanHistory.isNotEmpty()) accuracy else null,
@@ -1680,7 +2414,8 @@ class GameViewModel(
         result: GameResult,
         terminationLabel: String,
         isRated: Boolean,
-        accuracyPercent: Double
+        accuracyPercent: Double,
+        existingMatchId: Long? = null
     ): Long = withContext(NonCancellable) {
         val durationSec = ((System.currentTimeMillis() - cur.gameStartTimestampMs) / 1000L).coerceAtLeast(1L)
         val pgn = ChessBoard.buildPgn(
@@ -1720,7 +2455,8 @@ class GameViewModel(
             durationSeconds = durationSec,
             accuracyPercent = accuracyPercent,
             pgnText = pgn,
-            isRated = isRated
+            isRated = isRated,
+            existingMatchId = existingMatchId
         )
     }
 

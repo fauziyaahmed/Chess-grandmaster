@@ -83,10 +83,11 @@ class PuzzleViewModel(
     fun syncSound(
         enabled: Boolean,
         volume: Float = 0.85f,
-        pack: SoundPack = SoundPack.CLASSIC_WOOD
+        pack: SoundPack = SoundPack.CLASSIC_WOOD,
+        vibration: Boolean = true
     ) {
         soundEnabled = enabled
-        soundPlayer.configure(volume, pack)
+        soundPlayer.configure(volume, pack, vibration)
     }
 
     fun loadDailyPuzzle() {

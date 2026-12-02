@@ -135,12 +135,13 @@ class EndgameViewModel(
         autoQueen: Boolean,
         coachVoice: Boolean,
         soundVolume: Float = 0.85f,
-        soundPack: SoundPack = SoundPack.CLASSIC_WOOD
+        soundPack: SoundPack = SoundPack.CLASSIC_WOOD,
+        vibration: Boolean = true
     ) {
         soundEnabled = sound
         autoPromoteQueen = autoQueen
         voiceEnabled = coachVoice
-        soundPlayer.configure(soundVolume, soundPack)
+        soundPlayer.configure(soundVolume, soundPack, vibration)
         if (!coachVoice) {
             voiceEngine?.stop()
         }

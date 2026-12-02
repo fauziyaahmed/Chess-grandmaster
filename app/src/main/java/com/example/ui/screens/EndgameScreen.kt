@@ -86,14 +86,16 @@ fun EndgameScreen(
         settings.soundVolume,
         settings.soundPack,
         settings.autoPromoteQueen,
-        settings.coachVoiceEnabled
+        settings.coachVoiceEnabled,
+        settings.vibrationEnabled
     ) {
         endgameViewModel.syncPreferences(
             sound = settings.soundEnabled,
             autoQueen = settings.autoPromoteQueen,
             coachVoice = settings.coachVoiceEnabled,
             soundVolume = settings.soundVolume,
-            soundPack = settings.soundPack
+            soundPack = settings.soundPack,
+            vibration = settings.vibrationEnabled
         )
     }
 

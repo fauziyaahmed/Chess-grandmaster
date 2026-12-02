@@ -116,7 +116,7 @@ data class PuzzleAttemptEntity(
 data class TournamentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
-    val systemType: String, // "SWISS", "ARENA"
+    val systemType: String, // "SWISS", "ARENA", "WIN_ADVANCE"
     val variant: String, // "STANDARD", "FISCHER960"
     val timeControlLabel: String,
     val maxRounds: Int,
@@ -125,7 +125,13 @@ data class TournamentEntity(
     val scheduleText: String,
     val prizeText: String,
     val isRegistered: Boolean = false,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val scoringMode: String = "CLASSIC", // "CLASSIC" (1/0.5/0) or "WIN_ADVANCE" (3/1/0 + winners bracket)
+    val simultaneousMode: Boolean = false,
+    val multiPlayerSimul: Boolean = false,
+    val playerCount: Int = 8,
+    val startTimeMs: Long = System.currentTimeMillis(),
+    val roundIntervalMinutes: Int = 15
 )
 
 @Entity(tableName = "tournament_participants")
@@ -135,7 +141,7 @@ data class TournamentParticipantEntity(
     val playerName: String,
     val countryCode: String,
     val rating: Int,
-    val pointsTimesTwo: Int = 0, // Store 0.5 pt as 1 to avoid float precision issues
+    val pointsTimesTwo: Int = 0, // Store 0.5 pt as 1 to avoid float precision issues (WIN_ADVANCE win = 6 -> 3.0 pts)
     val buchholzTimesTwo: Int = 0,
     val wins: Int = 0,
     val draws: Int = 0,
@@ -154,7 +160,15 @@ data class TournamentMatchEntity(
     val whiteRating: Int,
     val blackRating: Int,
     val result: String, // "PENDING", "WHITE_WIN", "BLACK_WIN", "DRAW"
-    val matchHistoryId: Long? = null
+    val matchHistoryId: Long? = null,
+    val tableNumber: Int = 1,
+    val scheduledAtMs: Long = System.currentTimeMillis(),
+    val bracketGroup: String = "MAIN", // "WINNERS", "CONTENDERS", "MAIN"
+    val isHumanTable: Boolean = false,
+    val boardFen: String = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    val movesSanCsv: String = "",
+    val whiteTimeMs: Long = 300_000L,
+    val blackTimeMs: Long = 300_000L
 )
 
 @Entity(tableName = "club_members")
@@ -197,3 +211,32 @@ data class AnnouncementEntity(
     val priority: String = "NORMAL",
     val createdAtMs: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "ongoing_game")
+data class OngoingGameEntity(
+    @PrimaryKey val id: Int = 1,
+    val startFen: String,
+    val movesUciCsv: String,
+    val movesSanCsv: String,
+    val variant: String,
+    val opponentMode: String,
+    val chess960Pos: Int,
+    val playerSide: String?,
+    val whiteName: String,
+    val blackName: String,
+    val whiteRating: Int,
+    val blackRating: Int,
+    val whiteTimeMs: Long,
+    val blackTimeMs: Long,
+    val timeControlLabel: String,
+    val aiSkillLevel: Int,
+    val isRated: Boolean,
+    val coachDavidEnabled: Boolean,
+    val isBlindMode: Boolean,
+    val isLiveAnalysisEnabled: Boolean,
+    val flipped: Boolean,
+    val autoSavedHistoryId: Long?,
+    val gameStartTimestampMs: Long,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+

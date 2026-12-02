@@ -168,6 +168,32 @@ class MainViewModel(
         }
     }
 
+    fun setVibrationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(vibrationEnabled = enabled) }
+        }
+    }
+
+    fun setBackgroundNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(backgroundNotificationsEnabled = enabled) }
+        }
+    }
+
+    fun resetAudioAndVibrationSettings() {
+        viewModelScope.launch {
+            settingsStore.updateSettings {
+                it.copy(
+                    soundEnabled = true,
+                    soundPack = SoundPack.CLASSIC_WOOD,
+                    soundVolume = 0.85f,
+                    vibrationEnabled = true,
+                    backgroundNotificationsEnabled = true
+                )
+            }
+        }
+    }
+
     fun recordEndgameCompletion(drillId: String, stars: Int, movesUsed: Int) {
         viewModelScope.launch {
             settingsStore.updateSettings { current ->
@@ -406,10 +432,32 @@ class MainViewModel(
         systemType: String,
         variant: GameVariant,
         timeControlLabel: String,
-        maxRounds: Int
+        maxRounds: Int,
+        scoringMode: String = if (systemType == "WIN_ADVANCE") "WIN_ADVANCE" else "CLASSIC",
+        simultaneousMode: Boolean = false,
+        multiPlayerSimul: Boolean = false,
+        desiredPlayerCount: Int = 8,
+        customPlayers: List<Pair<String, Int>> = emptyList(),
+        startDelayMinutes: Int = 0,
+        roundIntervalMinutes: Int = 15,
+        includeSelf: Boolean = true
     ) {
         viewModelScope.launch {
-            repository.createTournament(title, systemType, variant, timeControlLabel, maxRounds)
+            repository.createTournament(
+                title = title,
+                systemType = systemType,
+                variant = variant,
+                timeControlLabel = timeControlLabel,
+                maxRounds = maxRounds,
+                scoringMode = scoringMode,
+                simultaneousMode = simultaneousMode,
+                multiPlayerSimul = multiPlayerSimul,
+                desiredPlayerCount = desiredPlayerCount,
+                customPlayers = customPlayers,
+                startDelayMinutes = startDelayMinutes,
+                roundIntervalMinutes = roundIntervalMinutes,
+                includeSelf = includeSelf
+            )
         }
     }
 
@@ -422,6 +470,22 @@ class MainViewModel(
     fun advanceTournamentRound(tournamentId: Long) {
         viewModelScope.launch {
             repository.startOrAdvanceTournamentRound(tournamentId)
+        }
+    }
+
+    fun resolveTournamentTable(
+        tournamentId: Long,
+        matchId: Long,
+        forcedResult: com.example.chess.engine.GameResult? = null
+    ) {
+        viewModelScope.launch {
+            repository.resolveTournamentTableAsOrganizer(tournamentId, matchId, forcedResult)
+        }
+    }
+
+    fun resolveAllPendingTablesAndAdvance(tournamentId: Long) {
+        viewModelScope.launch {
+            repository.resolveAllPendingTablesAndAdvance(tournamentId)
         }
     }
 
@@ -451,6 +515,10 @@ class MainViewModel(
 
     fun publishAnnouncement(title: String, body: String, priority: String) {
         viewModelScope.launch { repository.publishAnnouncement(title, body, priority) }
+    }
+
+    fun deleteMatch(matchId: Long) {
+        viewModelScope.launch { repository.deleteMatch(matchId) }
     }
 
     fun deleteAnnouncement(id: Long) {

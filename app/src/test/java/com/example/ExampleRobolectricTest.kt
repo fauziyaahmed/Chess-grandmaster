@@ -1,7 +1,13 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -9,7 +15,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.chess.engine.Chess960
@@ -29,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -945,14 +955,1186 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("home_list")
-            .performScrollToNode(hasTestTag("home_elo_selector"))
+            .performScrollToNode(hasTestTag("home_elo_increase_btn"))
         composeRule.onNodeWithText("Opponent Elo: 1400").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_elo_forecast_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_elo_forecast_bar").performScrollTo().assertIsDisplayed()
 
         // Increase opponent Elo by +50 twice -> 1500
-        composeRule.onNodeWithTag("home_elo_increase_btn").performClick()
+        composeRule.onNodeWithTag("home_elo_increase_btn").performScrollTo().performClick()
         composeRule.onNodeWithTag("home_elo_increase_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Opponent Elo: 1500").assertIsDisplayed()
+        composeRule.onNodeWithText("Opponent Elo: 1500").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `drag and drop piece movement on chessboard executes legal move`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val vm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("drag", vm)
+        try {
+            vm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (vm.state.value.config.opponentMode == com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY) return@repeat
+                Thread.sleep(10)
+            }
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = vm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            val boardNode = composeRule.onNodeWithTag("chess_board_view")
+            boardNode.performScrollTo().assertIsDisplayed()
+            val boardRect = boardNode.fetchSemanticsNode().boundsInRoot
+            val e2Center = composeRule.onNodeWithTag("square_e2").fetchSemanticsNode().boundsInRoot.center
+            val e4Center = composeRule.onNodeWithTag("square_e4").fetchSemanticsNode().boundsInRoot.center
+
+            val startLocal = Offset(e2Center.x - boardRect.left, e2Center.y - boardRect.top)
+            val endLocal = Offset(e4Center.x - boardRect.left, e4Center.y - boardRect.top)
+
+            boardNode.performTouchInput {
+                swipe(start = startLocal, end = endLocal, durationMillis = 200)
+            }
+            composeRule.waitForIdle()
+
+            assertEquals(listOf("e4"), vm.state.value.sanHistory)
+            assertNotNull(vm.state.value.board.pieceAt(com.example.chess.engine.Square.fromAlgebraic("e4")))
+
+            // Drain DB checkpoint write before closing DB
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (repository.allMatchesFlow.first().isNotEmpty()) return@repeat
+                Thread.sleep(15)
+            }
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `minimized app plays move and checkmate sounds and fires notifications on opponent move`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val soundMgr = com.example.data.SoundEffectManager()
+        soundMgr.attachContext(context)
+        val notifier = com.example.data.notifications.ChessMoveNotifier(context)
+        val vm = com.example.ui.viewmodel.GameViewModel(
+            repository = repository,
+            soundPlayer = soundMgr,
+            moveNotifier = notifier
+        )
+        vmStore.put("bgNotify", vm)
+
+        try {
+            vm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.BLUETOOTH_FRIEND,
+                    chosenColor = PieceColor.WHITE,
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (vm.state.value.config.opponentMode == com.example.ui.viewmodel.PlayOpponentMode.BLUETOOTH_FRIEND) return@repeat
+                Thread.sleep(10)
+            }
+
+            // Play 1. f3 (White) then minimize app!
+            vm.movePiece(
+                com.example.chess.engine.Square.fromAlgebraic("f2"),
+                com.example.chess.engine.Square.fromAlgebraic("f3")
+            )
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            soundMgr.clearRecordedEvents()
+
+            // User switches to another app (minimizes Grandmaster)
+            vm.onAppBackgrounded()
+            assertTrue(!soundMgr.isAppForeground)
+            assertTrue(!notifier.isAppForeground)
+
+            // Opponent moves 1... e5 while app is minimized
+            vm.onIncomingBluetoothPacketForTest(com.example.data.bluetooth.BtPacket.MoveSync("e7e5", 599_000L, 598_000L))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                "Sound must play while app is minimized",
+                soundMgr.backgroundPlayCount.value >= 1
+            )
+            val firstAlert = notifier.lastAlert.value
+            assertNotNull("Opponent move alert should trigger while minimized", firstAlert)
+            assertEquals("e5", firstAlert?.san)
+            assertTrue(firstAlert?.isCheckmate == false)
+
+            // Foreground momentarily to play 2. g4, then minimize again and receive 2... Qh4# checkmate!
+            vm.onAppForegrounded()
+            vm.movePiece(
+                com.example.chess.engine.Square.fromAlgebraic("g2"),
+                com.example.chess.engine.Square.fromAlgebraic("g4")
+            )
+            vm.onAppBackgrounded()
+            vm.onIncomingBluetoothPacketForTest(com.example.data.bluetooth.BtPacket.MoveSync("d8h4", 597_000L, 596_000L))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertEquals(GameResult.BLACK_WIN, vm.state.value.result)
+            assertEquals(com.example.data.SoundEffect.CHECKMATE, soundMgr.lastPlayedEffect.value)
+            assertTrue("Background play count should increment on checkmate too", soundMgr.backgroundPlayCount.value >= 2)
+            val mateAlert = notifier.lastAlert.value
+            assertNotNull(mateAlert)
+            assertEquals("Qh4#", mateAlert?.san)
+            assertTrue("Checkmate notification flag should be set", mateAlert?.isCheckmate == true)
+
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (repository.allMatchesFlow.first().any { it.result == "BLACK_WIN" }) return@repeat
+                Thread.sleep(15)
+            }
+        } finally {
+            soundMgr.release()
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `minimized ongoing match auto saves single history row and restores across restart`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+
+        // Session 1: Play 1. e4 e5 2. Nf3, minimize, and verify checkpoint + auto-saved history row
+        val vmStore1 = androidx.lifecycle.ViewModelStore()
+        val vm1 = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore1.put("s1", vm1)
+        try {
+            vm1.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (vm1.state.value.config.opponentMode == com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY) return@repeat
+                Thread.sleep(10)
+            }
+
+            vm1.movePiece(com.example.chess.engine.Square.fromAlgebraic("e2"), com.example.chess.engine.Square.fromAlgebraic("e4"))
+            vm1.movePiece(com.example.chess.engine.Square.fromAlgebraic("e7"), com.example.chess.engine.Square.fromAlgebraic("e5"))
+            vm1.movePiece(com.example.chess.engine.Square.fromAlgebraic("g1"), com.example.chess.engine.Square.fromAlgebraic("f3"))
+            vm1.onAppBackgrounded()
+
+            // Drain Room ongoing checkpoint + single IN_PROGRESS history row
+            repeat(60) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val checkpoint = repository.getOngoingGameOnce()
+                val matches = repository.allMatchesFlow.first()
+                if (checkpoint != null && matches.size == 1 && matches.first().movesSanCsv == "e4|e5|Nf3") return@repeat
+                Thread.sleep(15)
+            }
+
+            val savedMatches = repository.allMatchesFlow.first()
+            assertEquals("Auto-save must keep exactly 1 in-progress history row", 1, savedMatches.size)
+            assertEquals("IN_PROGRESS", savedMatches.first().result)
+            assertEquals(2, savedMatches.first().moveCount)
+            assertEquals("e4|e5|Nf3", savedMatches.first().movesSanCsv)
+            assertNotNull("Checkpoint must exist while minimized", repository.getOngoingGameOnce())
+        } finally {
+            vmStore1.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+
+        // Session 2: Fresh ViewModel simulating returning after Android killed background process
+        val vmStore2 = androidx.lifecycle.ViewModelStore()
+        val vm2 = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore2.put("s2", vm2)
+        try {
+            repeat(50) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (vm2.state.value.sanHistory.size == 3 && vm2.state.value.restoredFromCheckpoint) return@repeat
+                Thread.sleep(15)
+            }
+
+            assertTrue("Session 2 must restore ongoing match checkpoint", vm2.state.value.restoredFromCheckpoint)
+            assertEquals(listOf("e4", "e5", "Nf3"), vm2.state.value.sanHistory)
+            assertEquals(GameResult.IN_PROGRESS, vm2.state.value.result)
+
+            // Foreground & continue playing 2... Nc6, then finish with draw
+            vm2.onAppForegrounded()
+            vm2.movePiece(com.example.chess.engine.Square.fromAlgebraic("b8"), com.example.chess.engine.Square.fromAlgebraic("c6"))
+            assertEquals(listOf("e4", "e5", "Nf3", "Nc6"), vm2.state.value.sanHistory)
+            vm2.offerDraw()
+
+            repeat(50) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val matches = repository.allMatchesFlow.first()
+                if (matches.size == 1 && matches.first().result == "DRAW" && repository.getOngoingGameOnce() == null) {
+                    return@repeat
+                }
+                Thread.sleep(15)
+            }
+
+            val finalMatches = repository.allMatchesFlow.first()
+            assertEquals("Finishing auto-saved game must update row without duplicating", 1, finalMatches.size)
+            assertEquals("DRAW", finalMatches.first().result)
+            assertEquals(2, finalMatches.first().moveCount)
+            assertEquals("e4|e5|Nf3|Nc6", finalMatches.first().movesSanCsv)
+            assertEquals(null, repository.getOngoingGameOnce())
+        } finally {
+            vmStore2.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `delete particular match removes only targeted match from history after confirmation`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val dataStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, dataStore)
+        vmStore.put("delHistory", mainVm)
+        try {
+            val mistakeId = repository.recordCompletedMatch(
+                whiteName = "Player", blackName = "MistakeBot",
+                opponentRating = 1200, playerSide = PieceColor.WHITE,
+                variant = GameVariant.STANDARD, category = TimeControlCategory.RAPID,
+                timeControlLabel = "10+0", chess960Position = 518,
+                result = GameResult.BLACK_WIN, termination = "Resignation",
+                openingEco = "C20", openingName = "Mistake Game",
+                movesSan = listOf("f3", "e5"),
+                startFen = ChessBoard.STANDARD_FEN, finalFen = ChessBoard.STANDARD_FEN,
+                durationSeconds = 12, accuracyPercent = 50.0, pgnText = "", isRated = false
+            )
+            val keeperId = repository.recordCompletedMatch(
+                whiteName = "Player", blackName = "KeeperBot",
+                opponentRating = 1400, playerSide = PieceColor.WHITE,
+                variant = GameVariant.STANDARD, category = TimeControlCategory.RAPID,
+                timeControlLabel = "10+0", chess960Position = 518,
+                result = GameResult.WHITE_WIN, termination = "Checkmate",
+                openingEco = "C50", openingName = "Keeper Win",
+                movesSan = listOf("e4", "e5"),
+                startFen = ChessBoard.STANDARD_FEN, finalFen = ChessBoard.STANDARD_FEN,
+                durationSeconds = 90, accuracyPercent = 93.0, pgnText = "", isRated = false
+            )
+
+            mainVm.openProfileTab(1)
+            val currentMatches = repository.allMatchesFlow.first()
+            assertEquals(2, currentMatches.size)
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    val liveMatches by repository.allMatchesFlow.collectAsState(initial = currentMatches)
+                    com.example.ui.screens.ProfileScreen(
+                        mainViewModel = mainVm,
+                        profile = PlayerProfileEntity(),
+                        matches = liveMatches,
+                        ratingSnapshots = emptyList(),
+                        achievements = emptyList(),
+                        settings = com.example.data.preferences.UserSettings(),
+                        onOpenMatchAnalysis = {},
+                        onDeleteMatch = { id -> mainVm.deleteMatch(id) }
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("delete_match_btn_$mistakeId").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("confirm_delete_match_btn").performClick()
+
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (repository.allMatchesFlow.first().size == 1) return@repeat
+                Thread.sleep(15)
+            }
+
+            val remaining = repository.allMatchesFlow.first()
+            assertEquals(1, remaining.size)
+            assertEquals(keeperId, remaining.first().id)
+            assertEquals("KeeperBot", remaining.first().blackName)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `opening explorer is accessible from home play and analyze presets`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        val analysisVm = com.example.ui.viewmodel.AnalysisViewModel(repository)
+        vmStore.put("expGame", gameVm)
+        vmStore.put("expAna", analysisVm)
+        try {
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.config.opponentMode == com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY) return@repeat
+                Thread.sleep(10)
+            }
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Toggle Opening Explorer inside PlayScreen and tap e4 book move
+            composeRule.onNodeWithTag("game_controls_bar")
+                .performScrollTo()
+                .performScrollToNode(hasTestTag("play_opening_explorer_btn"))
+            composeRule.onNodeWithTag("play_opening_explorer_btn").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("opening_explorer_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("explorer_move_e4").performScrollTo().performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(listOf("e4"), gameVm.state.value.sanHistory)
+            val replyMoves = gameVm.state.value.openingExplorerPosition?.moves?.map { it.san }.orEmpty()
+            assertTrue("Expected Sicilian c5 reply in live Opening Explorer, got $replyMoves", replyMoves.contains("c5"))
+
+            // Preset chips in AnalysisViewModel load Sicilian opening cleanly
+            analysisVm.loadOpeningPreset("Sicilian", listOf("e4", "c5"))
+            assertEquals(listOf("e4", "c5"), analysisVm.state.value.sanMoves)
+            assertTrue(analysisVm.state.value.explorerPosition?.moves?.any { it.san == "Nf3" } == true)
+
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (repository.allMatchesFlow.first().isNotEmpty()) return@repeat
+                Thread.sleep(15)
+            }
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `fen import validates malformed strings and runs position review with candidate lines`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val invalid = ChessBoard.validateAndParseFen("8/8/8/8/8/8/8/8 w - - 0 1")
+        assertTrue(!invalid.isValid)
+        assertNotNull(invalid.errorMessage)
+
+        val valid = ChessBoard.validateAndParseFen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1")
+        assertTrue(valid.isValid)
+        assertNotNull(valid.board)
+
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val analysisVm = com.example.ui.viewmodel.AnalysisViewModel(repository)
+        vmStore.put("fenAna", analysisVm)
+        var launchedPlayFen: String? = null
+        try {
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.AnalyzeScreen(
+                        analysisViewModel = analysisVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onPlayFromFen = { fen -> launchedPlayFen = fen }
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("analyze_list")
+                .performScrollToNode(hasTestTag("analyze_import_fen_btn"))
+            composeRule.onNodeWithTag("analyze_import_fen_btn").performClick()
+            composeRule.waitForIdle()
+
+            // Verify invalid FEN disables Import & Review and shows error banner
+            composeRule.onNodeWithTag("fen_input_field").performTextClearance()
+            composeRule.onNodeWithTag("fen_input_field").performTextInput("invalid_fen")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("fen_validation_error").assertIsDisplayed()
+            composeRule.onNodeWithTag("confirm_fen_import_btn").assertIsNotEnabled()
+
+            // Tap Back-Rank Mate sample preset and import
+            composeRule.onNodeWithTag("sample_fen_back_rank").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("confirm_fen_import_btn").assertIsEnabled().performClick()
+
+            repeat(60) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (analysisVm.state.value.fenPositionReview != null) return@repeat
+                Thread.sleep(20)
+            }
+            composeRule.waitForIdle()
+
+            val review = analysisVm.state.value.fenPositionReview
+            assertNotNull("FEN position review must populate", review)
+            assertTrue(review!!.topCandidateLines.isNotEmpty())
+
+            composeRule.onNodeWithTag("analyze_list")
+                .performScrollToNode(hasTestTag("play_from_fen_btn"))
+            composeRule.onNodeWithTag("fen_candidate_0").assertIsDisplayed()
+            composeRule.onNodeWithTag("play_from_fen_btn").performClick()
+            composeRule.waitForIdle()
+            assertEquals("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", launchedPlayFen)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `untimed mode in-game timer controls and otb dual clock sheet work cleanly`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("timerVm", gameVm)
+        try {
+            // Timed game: test Pause/Resume and +15s bonus
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    timeControl = com.example.chess.engine.TimeControl.PRESETS[4], // 5+0
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.config.opponentMode == com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY) return@repeat
+                Thread.sleep(10)
+            }
+            val initialWhiteMs = gameVm.state.value.whiteTimeMs
+            var otbOpened = false
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {},
+                        onOpenTimerSheet = { otbOpened = true }
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("play_timer_controls_bar").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("timer_pause_resume_btn").performClick()
+            composeRule.waitForIdle()
+            assertTrue(gameVm.state.value.isClockPaused)
+
+            composeRule.onNodeWithTag("timer_add_15s_btn").performClick()
+            composeRule.waitForIdle()
+            assertTrue(gameVm.state.value.whiteTimeMs >= initialWhiteMs + 14_000L)
+
+            composeRule.onNodeWithTag("timer_open_otb_btn").performClick()
+            assertTrue(otbOpened)
+
+            // Untimed game disables timer pause/+15s and renders infinity symbol
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    timeControl = com.example.chess.engine.TimeControl.UNTIMED,
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.config.timeControl.isUntimed) return@repeat
+                Thread.sleep(10)
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Timer: Untimed (∞)").performScrollTo().assertIsDisplayed()
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `game pause button pauses untimed match blocks moves and resumes via overlay`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("pauseGameVm", gameVm)
+        try {
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.boardHistory.isNotEmpty()) return@repeat
+                Thread.sleep(10)
+            }
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    timeControl = com.example.chess.engine.TimeControl.UNTIMED,
+                    isRated = false
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.config.timeControl.isUntimed) return@repeat
+                Thread.sleep(10)
+            }
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Tap Pause button in GameControlsBar even in untimed mode
+            composeRule.onNodeWithTag("game_controls_bar")
+                .performScrollTo()
+                .performScrollToNode(hasTestTag("game_pause_btn"))
+            composeRule.onNodeWithTag("game_pause_btn").performClick()
+            composeRule.waitForIdle()
+
+            assertTrue(gameVm.state.value.isClockPaused)
+            composeRule.onNodeWithTag("game_paused_overlay").performScrollTo().assertIsDisplayed()
+
+            // Moves are blocked while match is paused
+            gameVm.onSquareTapped(com.example.chess.engine.Square.of(4, 1))
+            gameVm.onSquareTapped(com.example.chess.engine.Square.of(4, 3))
+            composeRule.waitForIdle()
+            assertTrue(gameVm.state.value.sanHistory.isEmpty())
+
+            // Resume via board pause overlay CTA and verify moves work again
+            composeRule.onNodeWithTag("paused_overlay_resume_btn").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertFalse(gameVm.state.value.isClockPaused)
+
+            gameVm.onSquareTapped(com.example.chess.engine.Square.of(4, 1))
+            gameVm.onSquareTapped(com.example.chess.engine.Square.of(4, 3))
+            composeRule.waitForIdle()
+            assertEquals(listOf("e4"), gameVm.state.value.sanHistory)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `otb dual clock sheet taps increment moves and resets cleanly`() {
+        var appliedTc: com.example.chess.engine.TimeControl? = null
+        composeRule.setContent {
+            GrandmasterTheme(darkTheme = true) {
+                com.example.ui.components.ChessTimerSheetContent(
+                    initialTimeControl = com.example.chess.engine.TimeControl.PRESETS[3], // 3+2
+                    onApplyToNewGame = { tc -> appliedTc = tc },
+                    onClose = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("otb_chess_timer_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("otb_pad_white").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("otb_pad_black").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("otb_reset_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("otb_start_match_with_timer_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("3+2", appliedTc?.label)
+    }
+
+    @Test
+    fun `redesigned home screen exposes otb clock fen import untimed chip and tournament hub`() {
+        var timerOpened = false
+        var importedFen: String? = null
+        var competeOpened = false
+
+        composeRule.setContent {
+            GrandmasterTheme(darkTheme = true) {
+                HomeScreen(
+                    profile = PlayerProfileEntity(),
+                    recentMatches = emptyList(),
+                    announcements = emptyList(),
+                    dailyRewardBannerXp = null,
+                    onClaimDailyReward = {},
+                    onDismissRewardBanner = {},
+                    onStartGame = {},
+                    onOpenFischerHub = {},
+                    onOpenDailyPuzzle = {},
+                    onOpenMatchAnalysis = {},
+                    onOpenCompete = { competeOpened = true },
+                    onImportAndReviewFen = { fen -> importedFen = fen },
+                    onOpenChessTimer = { timerOpened = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_open_timer_btn").performClick()
+        assertTrue(timerOpened)
+
+        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("untimed_time_chip"))
+        composeRule.onNodeWithTag("untimed_time_chip").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_tournaments_card"))
+        composeRule.onNodeWithTag("home_tournaments_card").performClick()
+        assertTrue(competeOpened)
+
+        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_import_fen_btn"))
+        composeRule.onNodeWithTag("home_import_fen_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sample_fen_lucena").performClick()
+        composeRule.onNodeWithTag("confirm_fen_import_btn").performClick()
+        composeRule.waitForIdle()
+        assertEquals("1K1k4/1P6/8/8/8/8/r7/4R3 w - - 0 1", importedFen)
+    }
+
+    @Test
+    fun `multi-player scheduled tournament supports win-based scoring and simultaneous play plus organizing`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val dataStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, dataStore)
+        vmStore.put("tournVm", mainVm)
+        try {
+            val tId = repository.createTournament(
+                title = "Win Advance Simul",
+                systemType = "WIN_ADVANCE",
+                variant = GameVariant.STANDARD,
+                timeControlLabel = "5+0",
+                maxRounds = 3,
+                scoringMode = "WIN_ADVANCE",
+                simultaneousMode = true,
+                multiPlayerSimul = true,
+                desiredPlayerCount = 6,
+                customPlayers = listOf("Alice_Custom" to 1520, "Bob_Custom" to 1480),
+                startDelayMinutes = 0,
+                roundIntervalMinutes = 15,
+                includeSelf = true
+            )
+
+            val participants = repository.observeTournamentParticipants(tId).first()
+            assertEquals(6, participants.size)
+            assertTrue(participants.any { it.playerName == "Alice_Custom" })
+            assertTrue(participants.any { it.playerName == "Bob_Custom" })
+
+            val rd1Matches = repository.observeTournamentMatches(tId).first().filter { it.roundNumber == 1 }
+            // Multi-player simul pairs human against multiple opponents concurrently in Round 1
+            val humanBoards = rd1Matches.filter { it.isHumanTable }
+            assertEquals(3, humanBoards.size)
+            assertEquals(4, rd1Matches.size) // 3 human simul boards + 1 adjacent pairing = 4 tables for 6 players
+
+            val profile = repository.profileFlow.first()!!
+            val tournaments = repository.tournamentsFlow.first()
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.CompeteScreen(
+                        mainViewModel = mainVm,
+                        profile = profile,
+                        settings = com.example.data.preferences.UserSettings(),
+                        tournaments = tournaments,
+                        clubMembers = emptyList(),
+                        reports = emptyList(),
+                        announcements = emptyList(),
+                        matches = emptyList(),
+                        onStartTournamentOrChallengeGame = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Select the newly created tournament card & inspect Live Tables + Schedule
+            composeRule.onNodeWithText("Win Advance Simul").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_subtab_schedule"))
+            composeRule.onNodeWithTag("tournament_subtab_schedule").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_schedule_section"))
+            composeRule.onNodeWithTag("tournament_schedule_section").assertIsDisplayed()
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("schedule_round_1"))
+            composeRule.onNodeWithTag("schedule_round_1").assertIsDisplayed()
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("schedule_round_3"))
+            composeRule.onNodeWithTag("schedule_round_3").assertIsDisplayed()
+
+            // Return to Tables and resolve another table as Organizer while human table #1 stays pending or plays
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_subtab_tables"))
+            composeRule.onNodeWithTag("tournament_subtab_tables").performClick()
+            composeRule.waitForIdle()
+            val nonHumanOrSecondTable = rd1Matches.last()
+            val forcedWinForWhite = GameResult.WHITE_WIN
+            mainVm.resolveTournamentTable(tId, nonHumanOrSecondTable.id, forcedWinForWhite)
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val refreshed = repository.observeTournamentMatches(tId).first()
+                if (refreshed.first { it.id == nonHumanOrSecondTable.id }.result == "WHITE_WIN") return@repeat
+                Thread.sleep(15)
+            }
+
+            // Win-based scoring awards 3.0 pts (pointsTimesTwo == 6) for a win!
+            val updatedParticipants = repository.observeTournamentParticipants(tId).first()
+            val winner = updatedParticipants.first { it.playerName == nonHumanOrSecondTable.whitePlayer }
+            assertEquals(1, winner.wins)
+            assertEquals(6, winner.pointsTimesTwo)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `logical graph supports color palette switching and zoom pan controls`() {
+        val sampleMoves = listOf(
+            com.example.chess.engine.AnalyzedMove(
+                plyIndex = 0,
+                moveNumber = 1,
+                isWhite = true,
+                playedSan = "e4",
+                bestSan = "e4",
+                evalBeforeCp = 15,
+                evalAfterCp = 30,
+                mateBefore = null,
+                mateAfter = null,
+                cpLoss = 0,
+                classification = com.example.chess.engine.MoveClassification.BEST,
+                fenAfter = ChessBoard.STANDARD_FEN
+            ),
+            com.example.chess.engine.AnalyzedMove(
+                plyIndex = 1,
+                moveNumber = 1,
+                isWhite = false,
+                playedSan = "e5",
+                bestSan = "e5",
+                evalBeforeCp = 30,
+                evalAfterCp = 25,
+                mateBefore = null,
+                mateAfter = null,
+                cpLoss = 0,
+                classification = com.example.chess.engine.MoveClassification.GOOD,
+                fenAfter = ChessBoard.STANDARD_FEN
+            ),
+            com.example.chess.engine.AnalyzedMove(
+                plyIndex = 2,
+                moveNumber = 2,
+                isWhite = true,
+                playedSan = "Qh5",
+                bestSan = "Nf3",
+                evalBeforeCp = 25,
+                evalAfterCp = -180,
+                mateBefore = null,
+                mateAfter = null,
+                cpLoss = 205,
+                classification = com.example.chess.engine.MoveClassification.BLUNDER,
+                fenAfter = ChessBoard.STANDARD_FEN
+            )
+        )
+
+        composeRule.setContent {
+            GrandmasterTheme(darkTheme = true) {
+                com.example.ui.components.LogicalEvalFlowGraph(
+                    analyzedMoves = sampleMoves,
+                    currentPly = 3,
+                    onSelectPly = {},
+                    perspectiveSide = com.example.chess.engine.PieceColor.WHITE
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("logical_eval_flow_graph").assertIsDisplayed()
+        composeRule.onNodeWithTag("graph_zoom_level").assertTextEquals("1.0x")
+
+        composeRule.onNodeWithTag("graph_color_OCEAN").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("graph_zoom_in_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("graph_zoom_level").assertTextEquals("1.5x")
+
+        composeRule.onNodeWithTag("graph_zoom_reset_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("graph_zoom_level").assertTextEquals("1.0x")
+    }
+
+    @Test
+    fun `play screen shows pause resign skill option user rating and upgraded coach david`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("playEnhancementsVm", gameVm)
+        try {
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.VS_AI,
+                    timeControl = com.example.chess.engine.TimeControl.PRESETS[5], // 10+0 Rapid
+                    aiSkillLevel = 4,
+                    customOpponentRating = 1400,
+                    chosenColor = com.example.chess.engine.PieceColor.WHITE,
+                    coachDavidEnabled = true,
+                    isRated = true
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.config.coachDavidEnabled) return@repeat
+                Thread.sleep(10)
+            }
+
+            val adjustedRatings = mutableListOf<Pair<String, Int>>()
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {},
+                        playerProfile = PlayerProfileEntity(rapidRating = 1280),
+                        onAdjustUserRating = { fmt, delta -> adjustedRatings.add(fmt to delta) }
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Pause & Resign are prominently available directly in GameControlsBar
+            composeRule.onNodeWithTag("game_controls_bar")
+                .performScrollTo()
+                .performScrollToNode(hasTestTag("game_pause_btn"))
+            composeRule.onNodeWithTag("game_pause_btn").assertIsDisplayed()
+            composeRule.onNodeWithTag("game_controls_bar")
+                .performScrollToNode(hasTestTag("game_resign_btn"))
+            composeRule.onNodeWithTag("game_resign_btn").assertIsDisplayed()
+
+            // Live AI Skill switcher works
+            composeRule.onNodeWithTag("play_skill_option_chip").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("quick_skill_chip_7").performScrollTo().performClick()
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.config.aiSkillLevel == 7) return@repeat
+                Thread.sleep(10)
+            }
+            assertEquals(7, gameVm.state.value.config.aiSkillLevel)
+            assertEquals(2100, gameVm.state.value.blackRating)
+
+            // User Rating pill opens calibration dialog
+            composeRule.onNodeWithTag("play_user_rating_pill").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("quick_user_rating_plus_btn").performClick()
+            composeRule.waitForIdle()
+            assertEquals(listOf("RAPID" to 50), adjustedRatings)
+            composeRule.onNodeWithText("Close").performClick()
+            composeRule.waitForIdle()
+
+            // Upgraded Coach David: Top 3 Moves + Play Best Move
+            composeRule.onNodeWithTag("coach_candidates_btn").performScrollTo().performClick()
+            repeat(60) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val fb = gameVm.state.value.coachFeedback
+                if (!gameVm.state.value.isCoachAnalyzing && fb != null && fb.candidateMoves.isNotEmpty()) return@repeat
+                Thread.sleep(15)
+            }
+            val fb = gameVm.state.value.coachFeedback!!
+            assertTrue(fb.candidateMoves.size in 1..3)
+            assertTrue(fb.depthReached >= 4)
+
+            composeRule.onNodeWithTag("coach_play_best_btn").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertTrue(gameVm.state.value.sanHistory.isNotEmpty())
+
+            // Resign button triggers confirmation and terminates match cleanly
+            composeRule.onNodeWithTag("game_controls_bar")
+                .performScrollTo()
+                .performScrollToNode(hasTestTag("game_resign_btn"))
+            composeRule.onNodeWithTag("game_resign_btn").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("confirm_resign_btn").performClick()
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.result != GameResult.IN_PROGRESS) return@repeat
+                Thread.sleep(10)
+            }
+            assertEquals(GameResult.BLACK_WIN, gameVm.state.value.result)
+            assertEquals(com.example.chess.engine.TerminationReason.RESIGNATION, gameVm.state.value.termination)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `home screen supports format user rating calibration and 8-tier skill selector`() {
+        val ratingUpdates = mutableListOf<Pair<String, Int>>()
+        composeRule.setContent {
+            GrandmasterTheme(darkTheme = true) {
+                HomeScreen(
+                    profile = PlayerProfileEntity(rapidRating = 1350),
+                    recentMatches = emptyList(),
+                    announcements = emptyList(),
+                    dailyRewardBannerXp = null,
+                    onClaimDailyReward = {},
+                    onDismissRewardBanner = {},
+                    onStartGame = {},
+                    onOpenFischerHub = {},
+                    onOpenDailyPuzzle = {},
+                    onOpenMatchAnalysis = {},
+                    onOpenCompete = {},
+                    onAdjustUserRating = { fmt, delta -> ratingUpdates.add(fmt to delta) }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_user_rating_card"))
+        composeRule.onNodeWithTag("home_user_elo_increase_btn").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("RAPID" to 50), ratingUpdates)
+
+        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_skill_row"))
+        composeRule.onNodeWithTag("home_skill_row").performScrollTo()
+        composeRule.onNodeWithTag("home_skill_row").performScrollToNode(hasTestTag("home_skill_chip_6"))
+        composeRule.onNodeWithTag("home_skill_chip_6").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Opponent Elo: 1900").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `sound effect manager vibration mode respects on off toggle independently of audio`() {
+        val soundMgr = com.example.data.SoundEffectManager()
+        soundMgr.attachContext(context)
+        try {
+            // Vibration ON even when audio is muted
+            soundMgr.configure(volume = 0.85f, pack = com.example.data.SoundPack.CLASSIC_WOOD, vibration = true)
+            soundMgr.clearRecordedEvents()
+
+            soundMgr.play(com.example.data.SoundEffect.CHECK, enabled = false, vibrate = true)
+            assertEquals(1, soundMgr.vibrationCount.value)
+            assertEquals(com.example.data.SoundEffect.CHECK, soundMgr.lastVibratedEffect.value)
+
+            // Vibration OFF suppresses haptics even when sound plays
+            soundMgr.clearRecordedEvents()
+            soundMgr.configure(volume = 0.85f, pack = com.example.data.SoundPack.CLASSIC_WOOD, vibration = false)
+            soundMgr.play(com.example.data.SoundEffect.MOVE, enabled = true)
+            assertEquals(0, soundMgr.vibrationCount.value)
+            assertEquals(null, soundMgr.lastVibratedEffect.value)
+            assertEquals(com.example.data.SoundEffect.MOVE, soundMgr.lastPlayedEffect.value)
+        } finally {
+            soundMgr.release()
+        }
+    }
+
+    @Test
+    fun `minimized move notifier sends check alert and switches channel when vibration off or notifications off`() {
+        val notifier = com.example.data.notifications.ChessMoveNotifier(context)
+        notifier.setAppForeground(false)
+
+        // Check move while minimized with vibration ON
+        notifier.configure(notificationsEnabled = true, vibrationEnabled = true)
+        notifier.notifyOpponentOrEndIfMinimized(
+            opponentName = "Ares AI",
+            moveSan = "Qh4+",
+            nextTurnLabel = "White",
+            isCheck = true,
+            gameOverResult = GameResult.IN_PROGRESS,
+            termination = com.example.chess.engine.TerminationReason.NONE
+        )
+        val checkAlert = notifier.lastAlert.value
+        assertNotNull(checkAlert)
+        assertTrue(checkAlert!!.isCheck)
+        assertTrue(checkAlert.vibrationTriggered)
+        assertEquals(com.example.data.notifications.ChessMoveNotifier.CHANNEL_ID, checkAlert.channelUsed)
+
+        // Check move while minimized with vibration OFF uses quiet vibration channel
+        notifier.configure(notificationsEnabled = true, vibrationEnabled = false)
+        notifier.notifyOpponentOrEndIfMinimized(
+            opponentName = "Ares AI",
+            moveSan = "Nf6",
+            nextTurnLabel = "White",
+            isCheck = false,
+            gameOverResult = GameResult.IN_PROGRESS,
+            termination = com.example.chess.engine.TerminationReason.NONE
+        )
+        val quietAlert = notifier.lastAlert.value
+        assertNotNull(quietAlert)
+        assertTrue(!quietAlert!!.vibrationTriggered)
+        assertEquals(com.example.data.notifications.ChessMoveNotifier.CHANNEL_ID_QUIET_VIB, quietAlert.channelUsed)
+
+        // Notifications OFF ignores background move alerts
+        val quietNotifier = com.example.data.notifications.ChessMoveNotifier(context)
+        quietNotifier.setAppForeground(false)
+        quietNotifier.configure(notificationsEnabled = false, vibrationEnabled = false)
+        quietNotifier.notifyOpponentOrEndIfMinimized(
+            opponentName = "Ares AI",
+            moveSan = "Bc5",
+            nextTurnLabel = "White",
+            isCheck = false,
+            gameOverResult = GameResult.IN_PROGRESS,
+            termination = com.example.chess.engine.TerminationReason.NONE
+        )
+        assertEquals(null, quietNotifier.lastAlert.value)
+    }
+
+    @Test
+    fun `analysis viewmodel plays move and check sound effects during exploration`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val soundMgr = com.example.data.SoundEffectManager()
+        soundMgr.attachContext(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val analysisVm = com.example.ui.viewmodel.AnalysisViewModel(repository, soundMgr)
+        vmStore.put("analysisSfx", analysisVm)
+        try {
+            analysisVm.syncSound(
+                enabled = true,
+                volume = 0.9f,
+                pack = com.example.data.SoundPack.CRYSTAL_GLASS,
+                vibration = true
+            )
+            soundMgr.clearRecordedEvents()
+
+            // Play 1. e4 on analysis board -> MOVE sound
+            analysisVm.onSquareTapped(com.example.chess.engine.Square.fromAlgebraic("e2"))
+            analysisVm.onSquareTapped(com.example.chess.engine.Square.fromAlgebraic("e4"))
+            assertEquals(com.example.data.SoundEffect.MOVE, soundMgr.lastPlayedEffect.value)
+            assertEquals(1, soundMgr.vibrationCount.value)
+        } finally {
+            soundMgr.release()
+            vmStore.clear()
+        }
+    }
+
+    @Test
+    fun `play screen quick sound and vibration pills toggle state`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("gameAudioUi", gameVm)
+
+        try {
+            var toggledSound: Boolean? = null
+            var toggledVib: Boolean? = null
+
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {},
+                        onToggleSound = { toggledSound = it },
+                        onToggleVibration = { toggledVib = it }
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("play_sound_toggle_pill").performScrollTo().performClick()
+            composeRule.onNodeWithTag("play_vibration_toggle_pill").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertEquals(false, toggledSound)
+            assertEquals(false, toggledVib)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `profile settings vibration notifications and reset work properly`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        settingsStore.updateSettings {
+            it.copy(
+                vibrationEnabled = false,
+                backgroundNotificationsEnabled = false,
+                soundVolume = 0.25f,
+                soundPack = com.example.data.SoundPack.RETRO_ARCADE
+            )
+        }
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        vmStore.put("mainAudioUi", mainVm)
+
+        suspend fun awaitSettings(predicate: (com.example.data.preferences.UserSettings) -> Boolean): com.example.data.preferences.UserSettings {
+            repeat(80) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                composeRule.waitForIdle()
+                val current = settingsStore.settingsFlow.first()
+                if (predicate(current)) return current
+                Thread.sleep(15)
+            }
+            return settingsStore.settingsFlow.first()
+        }
+
+        try {
+            mainVm.openProfileTab(2)
+
+            composeRule.setContent {
+                val liveSettings by mainVm.settings.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.ProfileScreen(
+                        mainViewModel = mainVm,
+                        profile = PlayerProfileEntity(),
+                        matches = emptyList(),
+                        ratingSnapshots = emptyList(),
+                        achievements = emptyList(),
+                        settings = liveSettings,
+                        onOpenMatchAnalysis = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            awaitSettings { !it.vibrationEnabled && !it.backgroundNotificationsEnabled }
+
+            composeRule.onNodeWithTag("profile_settings_list")
+                .performScrollToNode(hasTestTag("settings_reset_audio_btn"))
+            composeRule.onNodeWithTag("settings_vibration_switch").performScrollTo().performClick()
+            val afterVibOn = awaitSettings { it.vibrationEnabled }
+            assertEquals(true, afterVibOn.vibrationEnabled)
+
+            composeRule.onNodeWithTag("settings_bg_notifications_switch").performScrollTo().performClick()
+            val afterNotifOn = awaitSettings { it.backgroundNotificationsEnabled }
+            assertEquals(true, afterNotifOn.backgroundNotificationsEnabled)
+
+            composeRule.onNodeWithTag("settings_vibration_switch").performScrollTo().performClick()
+            val afterVibOff = awaitSettings { !it.vibrationEnabled }
+            assertEquals(false, afterVibOff.vibrationEnabled)
+
+            composeRule.onNodeWithTag("settings_reset_audio_btn").performScrollTo().performClick()
+            val reset = awaitSettings {
+                it.soundEnabled &&
+                    it.vibrationEnabled &&
+                    it.backgroundNotificationsEnabled &&
+                    it.soundPack == com.example.data.SoundPack.CLASSIC_WOOD
+            }
+            assertTrue(reset.soundEnabled)
+            assertTrue(reset.vibrationEnabled)
+            assertTrue(reset.backgroundNotificationsEnabled)
+            assertEquals(com.example.data.SoundPack.CLASSIC_WOOD, reset.soundPack)
+            assertEquals(0.85f, reset.soundVolume, 0.01f)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
     }
 }
+
