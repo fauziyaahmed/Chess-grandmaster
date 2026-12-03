@@ -99,6 +99,12 @@ fun buildNotationTurns(
     return turns
 }
 
+fun formatCoordinateUci(uci: String): String {
+    if (uci.length < 4) return uci
+    val base = "${uci.substring(0, 2)}-${uci.substring(2, 4)}"
+    return if (uci.length >= 5) "$base=${uci[4].uppercaseChar()}" else base
+}
+
 @Composable
 fun InteractiveMoveHistoryCard(
     sanMoves: List<String>,
@@ -106,12 +112,30 @@ fun InteractiveMoveHistoryCard(
     onJumpToPly: (Int) -> Unit,
     modifier: Modifier = Modifier,
     startingSide: PieceColor = PieceColor.WHITE,
-    emptyHint: String = "Tap a piece to make the opening move"
+    emptyHint: String = "Tap a piece to make the opening move",
+    uciMoves: List<String> = emptyList(),
+    useCoordinateNotation: Boolean = false,
+    notationDisplayMode: String = if (useCoordinateNotation) "COORD" else "SAN"
 ) {
-    val totalPlies = sanMoves.size
+    val effectiveMode = notationDisplayMode.uppercase()
+    val displayMoves = remember(sanMoves, uciMoves, effectiveMode) {
+        if (effectiveMode == "SAN" || uciMoves.isEmpty()) {
+            sanMoves
+        } else {
+            sanMoves.mapIndexed { idx, san ->
+                val rawUci = uciMoves.getOrNull(idx)?.takeIf { it.length >= 4 }
+                when {
+                    rawUci == null -> san
+                    effectiveMode == "UCI" -> rawUci
+                    else -> formatCoordinateUci(rawUci)
+                }
+            }
+        }
+    }
+    val totalPlies = displayMoves.size
     val clampedPly = displayedPly.coerceIn(0, totalPlies)
     val isReviewing = totalPlies > 0 && clampedPly < totalPlies
-    val turns = remember(sanMoves, startingSide) { buildNotationTurns(sanMoves, startingSide) }
+    val turns = remember(displayMoves, startingSide) { buildNotationTurns(displayMoves, startingSide) }
     var expandedSheet by remember { mutableStateOf(false) }
 
     val rowListState = rememberLazyListState()
@@ -158,10 +182,14 @@ fun InteractiveMoveHistoryCard(
                     )
                     Text(
                         text = if (isReviewing) {
-                            val activeSan = sanMoves.getOrNull(clampedPly - 1) ?: "Start"
-                            "Move $clampedPly/$totalPlies ($activeSan)"
+                            val activeMove = displayMoves.getOrNull(clampedPly - 1) ?: "Start"
+                            "Move $clampedPly/$totalPlies ($activeMove)"
                         } else {
-                            "Moves"
+                            when (effectiveMode) {
+                                "UCI" -> "Moves (UCI)"
+                                "COORD" -> "Moves (Coord)"
+                                else -> "Moves"
+                            }
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = if (isReviewing) ChampionshipGold else MaterialTheme.colorScheme.onSurface,

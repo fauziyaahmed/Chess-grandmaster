@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnnouncementEntity::class,
         OngoingGameEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class ChessDatabase : RoomDatabase() {
@@ -87,6 +87,12 @@ abstract class ChessDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `match_history` ADD COLUMN `isFavourite` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): ChessDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -94,7 +100,7 @@ abstract class ChessDatabase : RoomDatabase() {
                     ChessDatabase::class.java,
                     "grandmaster_chess.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

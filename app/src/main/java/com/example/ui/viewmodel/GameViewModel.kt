@@ -178,7 +178,9 @@ data class ActiveGameState(
     val liveAnalyzedMoves: List<AnalyzedMove> = emptyList(),
     val showOpeningExplorer: Boolean = false,
     val openingExplorerPosition: OpeningExplorerPosition? = null,
-    val isClockPaused: Boolean = false
+    val isClockPaused: Boolean = false,
+    val isCurrentMatchFavourite: Boolean = false,
+    val pendingConfirmMove: Move? = null
 ) {
     val displayedPly: Int
         get() = (reviewPly ?: sanHistory.size).coerceIn(0, (boardHistory.size - 1).coerceAtLeast(0))
@@ -234,6 +236,7 @@ class GameViewModel(
     private var backgroundNotificationsEnabled: Boolean = true
     private var autoPromoteQueen: Boolean = false
     private var coachVoiceEnabled: Boolean = true
+    private var confirmMoveBeforeSending: Boolean = false
     private var lowTimeAlertedWhite: Boolean = false
     private var lowTimeAlertedBlack: Boolean = false
 
@@ -306,7 +309,8 @@ class GameViewModel(
         volume: Float = soundVolume,
         pack: SoundPack = soundPack,
         vibration: Boolean = vibrationEnabled,
-        notificationsEnabled: Boolean = backgroundNotificationsEnabled
+        notificationsEnabled: Boolean = backgroundNotificationsEnabled,
+        confirmMove: Boolean = confirmMoveBeforeSending
     ) {
         soundEnabled = sound
         soundVolume = volume
@@ -317,6 +321,7 @@ class GameViewModel(
         chessMoveNotifier.configure(notificationsEnabled, vibration)
         autoPromoteQueen = autoQueen
         coachVoiceEnabled = voiceEnabled
+        confirmMoveBeforeSending = confirmMove
         if (!voiceEnabled) {
             coachVoiceEngine?.stop()
         }
@@ -330,7 +335,7 @@ class GameViewModel(
             } catch (_: Throwable) {
                 null
             }
-            if (saved != null && saved.movesUciCsv.isNotBlank() && restoreFromOngoingEntity(saved)) {
+            if (saved != null && (saved.movesUciCsv.isNotBlank() || saved.startFen != ChessBoard.STANDARD_FEN) && restoreFromOngoingEntity(saved)) {
                 return@launch
             }
             launchNewGameInternal(GameSetupConfig())
@@ -364,7 +369,8 @@ class GameViewModel(
             squares.add(move.from to move.to)
         }
 
-        if (sans.isEmpty()) return false
+        val hasCustomStartFen = saved.startFen != ChessBoard.STANDARD_FEN && variant != GameVariant.FISCHER960
+        if (sans.isEmpty() && !hasCustomStartFen) return false
         val (termResult, termReason) = curBoard.evaluateTermination()
         if (termResult != GameResult.IN_PROGRESS) {
             repository.clearOngoingGame()
@@ -388,7 +394,8 @@ class GameViewModel(
             },
             coachDavidEnabled = saved.coachDavidEnabled,
             isRated = saved.isRated,
-            isBlindMode = saved.isBlindMode
+            isBlindMode = saved.isBlindMode,
+            initialFen = saved.startFen.takeIf { hasCustomStartFen }
         )
 
         val (eco, openName) = OpeningBook.identifyOpening(sans, variant, saved.chess960Pos)
@@ -404,6 +411,10 @@ class GameViewModel(
         val stakes = if (saved.isRated && oppMode != PlayOpponentMode.SPECTATOR && oppMode != PlayOpponentMode.PASS_AND_PLAY) {
             RatingCalculator.calculateExpectedStakes(playerRating, oppRating, formatGames)
         } else null
+
+        val existingFav = saved.autoSavedHistoryId?.let { id ->
+            try { repository.getMatchById(id)?.isFavourite } catch (_: Throwable) { null }
+        } ?: false
 
         lastClockTickMs = System.currentTimeMillis()
         _state.update { prev ->
@@ -437,8 +448,10 @@ class GameViewModel(
                 isAiThinking = false,
                 statusMessage = "Resumed open match (${sans.size} moves)",
                 pendingPromotion = null,
+                pendingConfirmMove = null,
                 savedMatchId = null,
                 autoSavedHistoryId = saved.autoSavedHistoryId,
+                isCurrentMatchFavourite = existingFav,
                 restoredFromCheckpoint = true,
                 whiteHasCastled = wCastled,
                 blackHasCastled = bCastled,
@@ -644,8 +657,10 @@ class GameViewModel(
                     isAiThinking = false,
                     statusMessage = if (config.initialFen != null) "Loaded custom FEN position" else "",
                     pendingPromotion = null,
+                    pendingConfirmMove = null,
                     savedMatchId = null,
                     autoSavedHistoryId = null,
+                    isCurrentMatchFavourite = false,
                     restoredFromCheckpoint = false,
                     drawOfferedByOpponent = false,
                     coachFeedback = initialCoach,
@@ -701,6 +716,9 @@ class GameViewModel(
                 coachVoiceEngine?.speak(initialCoach.message)
             }
 
+            if (config.initialFen != null) {
+                scheduleAutoSaveAndCheckpoint(_state.value)
+            }
             startClockLoop()
             maybeTriggerAiTurn()
     }
@@ -710,7 +728,7 @@ class GameViewModel(
         soundPlayer.setAppForeground(false)
         chessMoveNotifier.setAppForeground(false)
         val cur = _state.value
-        if (cur.result == GameResult.IN_PROGRESS && cur.sanHistory.isNotEmpty()) {
+        if (cur.result == GameResult.IN_PROGRESS && (cur.sanHistory.isNotEmpty() || cur.config.initialFen != null)) {
             scheduleAutoSaveAndCheckpoint(cur)
         }
     }
@@ -805,7 +823,8 @@ class GameViewModel(
             chess960Position = match.chess960Position,
             customOpponentName = oppName,
             customOpponentRating = oppRating,
-            isRated = false
+            isRated = false,
+            initialFen = match.startFen.takeIf { it != ChessBoard.STANDARD_FEN && variant != GameVariant.FISCHER960 }
         )
         val wCastled = curBoard.whiteCastleKingsideRookFile < 0 && curBoard.whiteCastleQueensideRookFile < 0
         val bCastled = curBoard.blackCastleKingsideRookFile < 0 && curBoard.blackCastleQueensideRookFile < 0
@@ -839,8 +858,10 @@ class GameViewModel(
                 openingEco = match.openingEco,
                 openingName = match.openingName,
                 isAiThinking = false,
+                pendingConfirmMove = null,
                 savedMatchId = null,
                 autoSavedHistoryId = match.id,
+                isCurrentMatchFavourite = match.isFavourite,
                 restoredFromCheckpoint = false,
                 whiteHasCastled = wCastled,
                 blackHasCastled = bCastled,
@@ -902,6 +923,31 @@ class GameViewModel(
                 )
             }
         }
+    }
+
+    fun updateTimeControlForActiveMatch(tc: TimeControl) {
+        val cur = _state.value
+        if (cur.result != GameResult.IN_PROGRESS) return
+        val newMs = if (tc.isUntimed) 0L else tc.initialSeconds * 1000L
+        lowTimeAlertedWhite = false
+        lowTimeAlertedBlack = false
+        lastClockTickMs = System.currentTimeMillis()
+        _state.update { state ->
+            state.copy(
+                config = state.config.copy(timeControl = tc),
+                whiteTimeMs = newMs,
+                blackTimeMs = newMs,
+                isClockPaused = false,
+                statusMessage = if (tc.isUntimed) {
+                    "Timer updated to Untimed (∞) — current position kept"
+                } else {
+                    "Timer updated to ${tc.label} — current position kept"
+                }
+            )
+        }
+        scheduleAutoSaveAndCheckpoint(_state.value)
+        startClockLoop()
+        maybeTriggerAiTurn()
     }
 
     private fun startClockLoop() {
@@ -1013,7 +1059,7 @@ class GameViewModel(
         if (matching.size > 1 && matching.any { it.promotion != null }) {
             if (autoPromoteQueen) {
                 val queenMove = matching.first { it.promotion == PieceType.QUEEN }
-                executeMove(queenMove)
+                submitOrQueueHumanMove(queenMove)
             } else {
                 _state.update {
                     it.copy(
@@ -1024,7 +1070,7 @@ class GameViewModel(
                 }
             }
         } else {
-            executeMove(matching[0])
+            submitOrQueueHumanMove(matching[0])
         }
     }
 
@@ -1061,12 +1107,12 @@ class GameViewModel(
                 if (matching.size > 1 && matching.any { it.promotion != null }) {
                     if (autoPromoteQueen) {
                         val queenMove = matching.first { it.promotion == PieceType.QUEEN }
-                        executeMove(queenMove)
+                        submitOrQueueHumanMove(queenMove)
                     } else {
                         _state.update { it.copy(pendingPromotion = PendingPromotion(selected, matching[0].to)) }
                     }
                 } else {
-                    executeMove(matching[0])
+                    submitOrQueueHumanMove(matching[0])
                 }
                 return
             }
@@ -1082,6 +1128,7 @@ class GameViewModel(
                 it.copy(
                     selectedSquare = sq,
                     legalMovesForSelected = legal,
+                    pendingConfirmMove = null,
                     blindAnnouncement = blindText
                 )
             }
@@ -1096,6 +1143,7 @@ class GameViewModel(
                 it.copy(
                     selectedSquare = null,
                     legalMovesForSelected = emptyList(),
+                    pendingConfirmMove = null,
                     blindAnnouncement = blindText
                 )
             }
@@ -1105,13 +1153,38 @@ class GameViewModel(
         }
     }
 
+    private fun submitOrQueueHumanMove(move: Move) {
+        val cur = _state.value
+        if (confirmMoveBeforeSending && !cur.config.isBlindMode && cur.playerSide != null) {
+            _state.update {
+                it.copy(
+                    pendingConfirmMove = move,
+                    selectedSquare = null,
+                    legalMovesForSelected = emptyList()
+                )
+            }
+        } else {
+            executeMove(move)
+        }
+    }
+
+    fun confirmPendingMove() {
+        val move = _state.value.pendingConfirmMove ?: return
+        _state.update { it.copy(pendingConfirmMove = null) }
+        executeMove(move)
+    }
+
+    fun cancelPendingMove() {
+        _state.update { it.copy(pendingConfirmMove = null, selectedSquare = null, legalMovesForSelected = emptyList()) }
+    }
+
     fun confirmPromotion(pieceType: PieceType) {
         val cur = _state.value
         val pending = cur.pendingPromotion ?: return
         val move = cur.board.generateLegalMovesFrom(pending.from)
             .firstOrNull { it.to == pending.to && it.promotion == pieceType }
         _state.update { it.copy(pendingPromotion = null) }
-        if (move != null) executeMove(move)
+        if (move != null) submitOrQueueHumanMove(move)
     }
 
     fun cancelPromotion() {
@@ -1303,11 +1376,13 @@ class GameViewModel(
     }
 
     private fun scheduleAutoSaveAndCheckpoint(snapshot: ActiveGameState) {
-        if (snapshot.result != GameResult.IN_PROGRESS || snapshot.sanHistory.isEmpty()) return
+        val hasCustomStartFen = snapshot.startFen != ChessBoard.STANDARD_FEN || snapshot.config.initialFen != null
+        if (snapshot.result != GameResult.IN_PROGRESS || (snapshot.sanHistory.isEmpty() && !hasCustomStartFen)) return
         viewModelScope.launch(NonCancellable) {
             persistMutex.withLock {
                 val latest = _state.value
-                if (latest.result != GameResult.IN_PROGRESS || latest.sanHistory.isEmpty()) return@withLock
+                val latestCustomStart = latest.startFen != ChessBoard.STANDARD_FEN || latest.config.initialFen != null
+                if (latest.result != GameResult.IN_PROGRESS || (latest.sanHistory.isEmpty() && !latestCustomStart)) return@withLock
                 val checkpoint = OngoingGameEntity(
                     id = 1,
                     startFen = latest.startFen,
@@ -1335,7 +1410,7 @@ class GameViewModel(
                 )
                 try {
                     repository.saveOngoingGame(checkpoint)
-                    if (latest.config.opponentMode != PlayOpponentMode.SPECTATOR) {
+                    if (latest.sanHistory.isNotEmpty() && latest.config.opponentMode != PlayOpponentMode.SPECTATOR) {
                         val durationSec = ((System.currentTimeMillis() - latest.gameStartTimestampMs) / 1000L).coerceAtLeast(1L)
                         val pgn = ChessBoard.buildPgn(
                             event = "Grandmaster Auto-Saved",
@@ -1748,6 +1823,29 @@ class GameViewModel(
         return false
     }
 
+    fun submitNotationMove(rawInput: String): Boolean {
+        val cur = _state.value
+        if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused || cur.isReviewingHistory) return false
+        if (cur.config.opponentMode == PlayOpponentMode.SPECTATOR) return false
+        if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return false
+        val move = VoiceMoveParser.parseSpokenMove(rawInput, cur.board)
+        if (move != null) {
+            executeMove(move)
+            return true
+        }
+        val errMsg = "Invalid or illegal move: ${rawInput.trim()}"
+        _state.update {
+            it.copy(
+                statusMessage = errMsg,
+                blindAnnouncement = if (it.config.isBlindMode) errMsg else it.blindAnnouncement
+            )
+        }
+        if (cur.config.isBlindMode) {
+            coachVoiceEngine?.speak(errMsg, skipFormatting = true)
+        }
+        return false
+    }
+
     // --- Bluetooth Match Setup & Handlers ---
 
     fun refreshBluetoothDevices() {
@@ -1946,6 +2044,34 @@ class GameViewModel(
                     statusMessage = "Match saved to History (#$id)"
                 )
             }
+        }
+    }
+
+    fun toggleCurrentMatchFavourite() {
+        val cur = _state.value
+        val nextFav = !cur.isCurrentMatchFavourite
+        val targetId = cur.savedMatchId ?: cur.autoSavedHistoryId
+        _state.update {
+            it.copy(
+                isCurrentMatchFavourite = nextFav,
+                statusMessage = if (nextFav) "Match added to Favourites ★" else "Removed from Favourites"
+            )
+        }
+        viewModelScope.launch(NonCancellable) {
+            val resolvedId = targetId ?: persistMutex.withLock {
+                persistMatchSnapshot(
+                    cur = cur,
+                    result = cur.result,
+                    terminationLabel = if (cur.result == GameResult.IN_PROGRESS) "Saved In Progress" else cur.termination.label,
+                    isRated = false,
+                    accuracyPercent = cur.postGameAccuracy ?: 0.0,
+                    existingMatchId = null
+                )
+            }
+            if (targetId == null) {
+                _state.update { it.copy(savedMatchId = resolvedId, autoSavedHistoryId = resolvedId) }
+            }
+            repository.setMatchFavourite(resolvedId, nextFav)
         }
     }
 

@@ -32,12 +32,17 @@ class ChessRepository(private val dao: ChessDao) {
     val profileFlow: Flow<PlayerProfileEntity?> = dao.observeProfile()
     val allMatchesFlow: Flow<List<MatchHistoryEntity>> = dao.observeAllMatches()
     val fischerMatchesFlow: Flow<List<MatchHistoryEntity>> = dao.observeFischerMatches()
+    val favouriteMatchesFlow: Flow<List<MatchHistoryEntity>> = dao.observeFavouriteMatches()
     val ratingSnapshotsFlow: Flow<List<RatingSnapshotEntity>> = dao.observeRatingSnapshots()
     val puzzleAttemptsFlow: Flow<List<PuzzleAttemptEntity>> = dao.observePuzzleAttempts()
     val tournamentsFlow: Flow<List<TournamentEntity>> = dao.observeTournaments()
     val clubMembersFlow: Flow<List<ClubMemberEntity>> = dao.observeClubMembers()
     val reportsFlow: Flow<List<ModerationReportEntity>> = dao.observeReports()
     val announcementsFlow: Flow<List<AnnouncementEntity>> = dao.observeAnnouncements()
+
+    suspend fun setMatchFavourite(matchId: Long, isFavourite: Boolean) {
+        dao.updateMatchFavourite(matchId, isFavourite)
+    }
 
     fun observeTournamentParticipants(tournamentId: Long): Flow<List<TournamentParticipantEntity>> =
         dao.observeTournamentParticipants(tournamentId)
@@ -204,6 +209,10 @@ class ChessRepository(private val dao: ChessDao) {
         val blackBefore = if (playerSide == PieceColor.BLACK) currentRating else opponentRating
         val blackAfter = if (playerSide == PieceColor.BLACK) newRating else opponentRating
 
+        val preserveFav = if (existingMatchId != null && existingMatchId > 0L) {
+            dao.getMatchById(existingMatchId)?.isFavourite ?: false
+        } else false
+
         val insertedId = dao.insertMatch(
             MatchHistoryEntity(
                 id = existingMatchId ?: 0L,
@@ -228,7 +237,8 @@ class ChessRepository(private val dao: ChessDao) {
                 moveCount = (movesSan.size + 1) / 2,
                 durationSeconds = durationSeconds,
                 accuracyPercent = accuracyPercent,
-                pgnText = pgnText
+                pgnText = pgnText,
+                isFavourite = preserveFav
             )
         )
         val matchId = if (existingMatchId != null && existingMatchId > 0L) existingMatchId else insertedId
@@ -581,14 +591,41 @@ class ChessRepository(private val dao: ChessDao) {
             if (isWinBased) {
                 compareByDescending<TournamentParticipantEntity> { it.wins }
                     .thenByDescending { it.pointsTimesTwo }
+                    .thenByDescending { it.buchholzTimesTwo }
                     .thenByDescending { it.rating }
             } else {
                 compareByDescending<TournamentParticipantEntity> { it.pointsTimesTwo }
+                    .thenByDescending { it.buchholzTimesTwo }
                     .thenByDescending { it.rating }
             }
         )
         val priorMatches = dao.getTournamentMatchesOnce(tournamentId)
         val pairedHistory = priorMatches.map { setOf(it.whitePlayer, it.blackPlayer) }.toSet()
+        val byeHistory = priorMatches.filter { it.blackPlayer == "BYE" || it.bracketGroup == "BYE" }
+            .map { it.whitePlayer }.toSet()
+        val whiteCounts = mutableMapOf<String, Int>()
+        val blackCounts = mutableMapOf<String, Int>()
+        priorMatches.forEach { pm ->
+            if (pm.blackPlayer != "BYE") {
+                whiteCounts[pm.whitePlayer] = (whiteCounts[pm.whitePlayer] ?: 0) + 1
+                blackCounts[pm.blackPlayer] = (blackCounts[pm.blackPlayer] ?: 0) + 1
+            }
+        }
+
+        fun assignBalancedColors(
+            p1: TournamentParticipantEntity,
+            p2: TournamentParticipantEntity,
+            seedOffset: Int
+        ): Pair<TournamentParticipantEntity, TournamentParticipantEntity> {
+            val diff1 = (whiteCounts[p1.playerName] ?: 0) - (blackCounts[p1.playerName] ?: 0)
+            val diff2 = (whiteCounts[p2.playerName] ?: 0) - (blackCounts[p2.playerName] ?: 0)
+            val p1White = when {
+                diff1 < diff2 -> true
+                diff2 < diff1 -> false
+                else -> (nextRound + seedOffset) % 2 == 0
+            }
+            return if (p1White) p1 to p2 else p2 to p1
+        }
 
         val tc = TimeControl.fromLabel(t.timeControlLabel)
         val initialTimeMs = if (tc.isUntimed) 0L else tc.initialSeconds * 1000L
@@ -606,18 +643,13 @@ class ChessRepository(private val dao: ChessDao) {
         val humanPlayer = participants.firstOrNull { it.isHuman }
 
         if (t.multiPlayerSimul && humanPlayer != null && unpaired.size >= 3) {
-            // Simultaneous Multi-Opponent Simul: pair the human/organizer against multiple opponents on concurrent boards!
             unpaired.remove(humanPlayer)
             val simulOpponentsCount = minOf(3, unpaired.size)
-            val usedInSimul = mutableListOf<TournamentParticipantEntity>()
             repeat(simulOpponentsCount) { idx ->
                 val oppIdx = unpaired.indexOfFirst { p2 -> setOf(humanPlayer.playerName, p2.playerName) !in pairedHistory }
                     .let { if (it >= 0) it else 0 }
                 val opp = unpaired.removeAt(oppIdx)
-                usedInSimul.add(opp)
-                val whiteFirst = (nextRound + idx) % 2 == 0
-                val w = if (whiteFirst) humanPlayer else opp
-                val b = if (whiteFirst) opp else humanPlayer
+                val (w, b) = assignBalancedColors(humanPlayer, opp, idx)
                 roundMatches.add(
                     TournamentMatchEntity(
                         tournamentId = tournamentId,
@@ -638,16 +670,13 @@ class ChessRepository(private val dao: ChessDao) {
                     )
                 )
             }
-            // Pair remaining non-simul participants on adjacent tables
             var tableSeq = roundMatches.size + 1
             while (unpaired.size >= 2) {
                 val p1 = unpaired.removeAt(0)
                 val oppIdx = unpaired.indexOfFirst { p2 -> setOf(p1.playerName, p2.playerName) !in pairedHistory }
                     .let { if (it >= 0) it else 0 }
                 val p2 = unpaired.removeAt(oppIdx)
-                val whiteFirst = (nextRound + tableSeq) % 2 == 0
-                val w = if (whiteFirst) p1 else p2
-                val b = if (whiteFirst) p2 else p1
+                val (w, b) = assignBalancedColors(p1, p2, tableSeq)
                 val bracket = if (isWinBased) {
                     if (w.losses == 0 && b.losses == 0) "WINNERS" else "CONTENDERS"
                 } else "MAIN"
@@ -672,15 +701,37 @@ class ChessRepository(private val dao: ChessDao) {
                 )
             }
         } else {
+            // Automatic bye selection if odd number of participants
+            var byeRecipient: TournamentParticipantEntity? = null
+            if (unpaired.size % 2 == 1 && unpaired.size >= 3) {
+                byeRecipient = unpaired.lastOrNull { it.playerName !in byeHistory } ?: unpaired.last()
+                unpaired.remove(byeRecipient)
+            }
+
             var tableSeq = 1
             while (unpaired.size >= 2) {
                 val p1 = unpaired.removeAt(0)
-                val opponentIdx = unpaired.indexOfFirst { p2 -> setOf(p1.playerName, p2.playerName) !in pairedHistory }
-                    .let { if (it >= 0) it else 0 }
+                val opponentIdx = if (t.systemType == "ROUND_ROBIN") {
+                    unpaired.indexOfFirst { p2 -> setOf(p1.playerName, p2.playerName) !in pairedHistory }
+                        .let { if (it >= 0) it else 0 }
+                } else {
+                    // FIDE Swiss: prefer same score group & color alternation without rematch
+                    val nonRematches = unpaired.indices.filter { idx ->
+                        setOf(p1.playerName, unpaired[idx].playerName) !in pairedHistory
+                    }
+                    if (nonRematches.isNotEmpty()) {
+                        nonRematches.minByOrNull { idx ->
+                            val cand = unpaired[idx]
+                            val scoreDiff = kotlin.math.abs(p1.pointsTimesTwo - cand.pointsTimesTwo)
+                            val diff1 = (whiteCounts[p1.playerName] ?: 0) - (blackCounts[p1.playerName] ?: 0)
+                            val diff2 = (whiteCounts[cand.playerName] ?: 0) - (blackCounts[cand.playerName] ?: 0)
+                            val sameColorPenalty = if (diff1 != 0 && diff2 != 0 && (diff1 > 0) == (diff2 > 0)) 1 else 0
+                            scoreDiff * 10 + sameColorPenalty
+                        } ?: 0
+                    } else 0
+                }
                 val p2 = unpaired.removeAt(opponentIdx)
-                val whiteFirst = (nextRound + tableSeq) % 2 == 0
-                val w = if (whiteFirst) p1 else p2
-                val b = if (whiteFirst) p2 else p1
+                val (w, b) = assignBalancedColors(p1, p2, tableSeq)
                 val bracket = if (isWinBased) {
                     if (w.losses == 0 && b.losses == 0) "WINNERS" else "CONTENDERS"
                 } else "MAIN"
@@ -697,6 +748,35 @@ class ChessRepository(private val dao: ChessDao) {
                         scheduledAtMs = roundScheduledAtMs,
                         bracketGroup = bracket,
                         isHumanTable = w.isHuman || b.isHuman,
+                        boardFen = startFen,
+                        movesSanCsv = "",
+                        whiteTimeMs = initialTimeMs,
+                        blackTimeMs = initialTimeMs
+                    )
+                )
+            }
+
+            if (byeRecipient != null) {
+                val byePts = if (isWinBased) 6 else 2
+                dao.updateParticipant(
+                    byeRecipient.copy(
+                        pointsTimesTwo = byeRecipient.pointsTimesTwo + byePts,
+                        wins = byeRecipient.wins + 1
+                    )
+                )
+                roundMatches.add(
+                    TournamentMatchEntity(
+                        tournamentId = tournamentId,
+                        roundNumber = nextRound,
+                        whitePlayer = byeRecipient.playerName,
+                        blackPlayer = "BYE",
+                        whiteRating = byeRecipient.rating,
+                        blackRating = 0,
+                        result = GameResult.WHITE_WIN.name,
+                        tableNumber = tableSeq,
+                        scheduledAtMs = roundScheduledAtMs,
+                        bracketGroup = "BYE",
+                        isHumanTable = false,
                         boardFen = startFen,
                         movesSanCsv = "",
                         whiteTimeMs = initialTimeMs,

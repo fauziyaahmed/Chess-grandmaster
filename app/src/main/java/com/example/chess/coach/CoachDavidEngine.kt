@@ -4,6 +4,8 @@ import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.ChessEngine
 import com.example.chess.engine.EngineEvaluation
 import com.example.chess.engine.GameVariant
+import com.example.chess.engine.HumanCandidateExplanation
+import com.example.chess.engine.HumanMoveExplainer
 import com.example.chess.engine.Move
 import com.example.chess.engine.MoveClassification
 import com.example.chess.engine.OpeningBook
@@ -41,7 +43,8 @@ data class CoachFeedback(
     val shouldWarnMistake: Boolean = false,
     val threatSummary: String? = null,
     val nextPlanTip: String? = null,
-    val depthReached: Int = 4
+    val depthReached: Int = 4,
+    val candidateExplanations: List<String> = emptyList()
 )
 
 interface CoachRepository {
@@ -172,7 +175,13 @@ class EngineCoachDavidRepository(
         val bestSan = eval.bestMoveSan.ifBlank { "-" }
         val pvText = eval.pvSan.joinToString(" ")
         val phase = detectPhaseName(currentBoard, sanHistory)
-        val candidates = buildCandidateSummaries(currentBoard, limit = 3)
+        val candidateTips = buildHumanCandidateTips(currentBoard, limit = 3)
+        val candidates = candidateTips.mapIndexed { idx, tip ->
+            "${idx + 1}. ${tip.san} (${tip.roleLabel})"
+        }
+        val candidateReasons = candidateTips.mapIndexed { idx, tip ->
+            "#${idx + 1} ${tip.roleLabel}: ${tip.san} — ${tip.reason}"
+        }
         val motif = bestMove?.let {
             val nextB = currentBoard.makeMove(it)
             detectTacticalMotif(currentBoard, it, nextB)
@@ -183,12 +192,18 @@ class EngineCoachDavidRepository(
 
         return when (queryType) {
             CoachQueryType.HINT_BEST_MOVE -> {
-                val pieceName = bestMove?.let { currentBoard.pieceAt(it.from)?.type?.name?.lowercase() } ?: "piece"
-                val captureNote = if (bestMove != null && currentBoard.pieceAt(bestMove.to) != null) "winning material with a capture" else "maximizing piece activity"
-                val tagNote = if (motif != null) " ($motif)" else ""
+                val topReason = bestMove?.let { bm ->
+                    HumanMoveExplainer.explainCandidateMove(
+                        boardBefore = currentBoard,
+                        move = bm,
+                        boardAfter = currentBoard.makeMove(bm),
+                        rankIndex = 0,
+                        evalAfter = eval
+                    ).reason
+                } ?: "This keeps your pieces active and your King safe."
                 CoachFeedback(
                     headline = "Coach David Suggests: $bestSan",
-                    message = "Coach David: Play $bestSan with your $pieceName$tagNote, $captureNote. Principal line: ${pvText.ifBlank { bestSan }}.",
+                    message = "Coach David: Try $bestSan! $topReason",
                     evalFormatted = eval.formattedScore(),
                     centipawnsWhite = eval.centipawnsWhite,
                     mateIn = eval.mateIn,
@@ -201,15 +216,23 @@ class EngineCoachDavidRepository(
                     phaseTitle = phase,
                     threatSummary = activeThreat,
                     nextPlanTip = planTip,
-                    depthReached = depth
+                    depthReached = depth,
+                    candidateExplanations = candidateReasons
                 )
             }
 
             CoachQueryType.CANDIDATE_LINES -> {
-                val lineDesc = if (candidates.isEmpty()) "Only $bestSan is available." else candidates.joinToString("  |  ")
+                val humanMessage = if (candidateTips.isEmpty()) {
+                    "Coach David: Only $bestSan is playable right now."
+                } else {
+                    val bullets = candidateTips.mapIndexed { idx, tip ->
+                        "${idx + 1}. ${tip.san} (${tip.roleLabel}): ${tip.reason}"
+                    }.joinToString("\n")
+                    "Coach David: Here are 3 easy-to-follow ideas for this position:\n$bullets\nIf you're unsure, $bestSan is your cleanest move!"
+                }
                 CoachFeedback(
-                    headline = "Top 3 Candidate Moves",
-                    message = "Coach David: Ranked candidate lines at depth $depth: $lineDesc. Strongest choice is $bestSan.",
+                    headline = "Top 3 Moves — Friendly Guide",
+                    message = humanMessage,
                     evalFormatted = eval.formattedScore(),
                     centipawnsWhite = eval.centipawnsWhite,
                     mateIn = eval.mateIn,
@@ -222,7 +245,8 @@ class EngineCoachDavidRepository(
                     phaseTitle = phase,
                     threatSummary = activeThreat,
                     nextPlanTip = planTip,
-                    depthReached = depth
+                    depthReached = depth,
+                    candidateExplanations = candidateReasons
                 )
             }
 
@@ -334,10 +358,16 @@ class EngineCoachDavidRepository(
         }
     }
 
-    private fun buildCandidateSummaries(board: ChessBoard, limit: Int): List<String> {
+    private fun buildCandidateSummaries(board: ChessBoard, limit: Int): List<String> =
+        buildHumanCandidateTips(board, limit).mapIndexed { idx, tip ->
+            "${idx + 1}. ${tip.san} (${tip.roleLabel})"
+        }
+
+    private fun buildHumanCandidateTips(board: ChessBoard, limit: Int): List<HumanCandidateExplanation> {
         val legal = board.generateLegalMoves()
         if (legal.isEmpty()) return emptyList()
         val moverIsWhite = board.sideToMove == PieceColor.WHITE
+        val isCheckBefore = board.isInCheck(board.sideToMove)
 
         val prioritized = legal.sortedByDescending { m ->
             var s = 0
@@ -357,15 +387,20 @@ class EngineCoachDavidRepository(
             val next = board.makeMove(m)
             val eval = engine.analyzePosition(next, maxDepth = 3, timeLimitMs = 90L)
             val cpMover = if (moverIsWhite) eval.centipawnsWhite else -eval.centipawnsWhite
-            val san = board.toSan(m, legal)
-            val label = when {
-                eval.mateIn != null -> "$san (#${abs(eval.mateIn)})"
-                else -> "$san (${eval.formattedScore()})"
-            }
-            cpMover to label
+            Triple(cpMover, m, next to eval)
         }.sortedByDescending { it.first }
 
-        return scored.take(limit).mapIndexed { idx, pair -> "${idx + 1}. ${pair.second}" }
+        return scored.take(limit).mapIndexed { idx, (_, move, pair) ->
+            val (nextBoard, eval) = pair
+            HumanMoveExplainer.explainCandidateMove(
+                boardBefore = board,
+                move = move,
+                boardAfter = nextBoard,
+                rankIndex = idx,
+                evalAfter = eval,
+                isCheckBefore = isCheckBefore
+            )
+        }
     }
 
     private fun detectOpponentThreat(

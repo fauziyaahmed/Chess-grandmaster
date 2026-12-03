@@ -27,6 +27,12 @@ interface ChessDao {
     @Query("SELECT * FROM match_history WHERE variant = 'FISCHER960' ORDER BY timestampMs DESC")
     fun observeFischerMatches(): Flow<List<MatchHistoryEntity>>
 
+    @Query("SELECT * FROM match_history WHERE isFavourite = 1 ORDER BY timestampMs DESC")
+    fun observeFavouriteMatches(): Flow<List<MatchHistoryEntity>>
+
+    @Query("UPDATE match_history SET isFavourite = :isFavourite WHERE id = :matchId")
+    suspend fun updateMatchFavourite(matchId: Long, isFavourite: Boolean)
+
     @Query("SELECT * FROM match_history WHERE id = :matchId")
     suspend fun getMatchById(matchId: Long): MatchHistoryEntity?
 

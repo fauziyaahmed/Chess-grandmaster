@@ -178,7 +178,10 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `home screen renders primary interactive entry points`() {
+    fun `home screen renders streamlined primary entry points and shortcuts`() {
+        var openedSettings = false
+        var openedBoardEditor = false
+        var openedPuzzlesHub = false
         composeRule.setContent {
             GrandmasterTheme(darkTheme = true) {
                 HomeScreen(
@@ -192,16 +195,22 @@ class ExampleRobolectricTest {
                     onOpenFischerHub = {},
                     onOpenDailyPuzzle = {},
                     onOpenMatchAnalysis = {},
-                    onOpenCompete = {}
+                    onOpenCompete = {},
+                    onOpenSettings = { openedSettings = true },
+                    onOpenBoardEditor = { openedBoardEditor = true },
+                    onOpenPuzzlesHub = { openedPuzzlesHub = true }
                 )
             }
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home_quick_play_btn").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("custom_time_chip"))
-        composeRule.onNodeWithTag("custom_time_chip").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("coach_david_toggle"))
-        composeRule.onNodeWithTag("coach_david_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_open_settings_btn").assertIsDisplayed().performClick()
+        assertTrue(openedSettings)
+        composeRule.onNodeWithTag("home_open_game_settings_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_puzzles_tile").performClick()
+        assertTrue(openedPuzzlesHub)
+        composeRule.onNodeWithTag("home_open_board_editor_btn").performClick()
+        assertTrue(openedBoardEditor)
         composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_open_theme_studio_btn"))
         composeRule.onNodeWithTag("home_open_theme_studio_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("home_compare_themes_btn").assertIsDisplayed()
@@ -924,46 +933,55 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `home screen elo booster updates opponent elo and win loss probabilities`() = runBlocking<Unit> {
+    fun `settings tab elo booster and game options update opponent elo and board toggles`() = runBlocking<Unit> {
         repository.ensureSeeded()
-        val profile = repository.profileFlow.let {
-            var p = com.example.data.local.PlayerProfileEntity()
-            runBlocking {
-                repository.adjustPlayerFormatRating("RAPID", 100)
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        vmStore.put("settingsEloVm", mainVm)
+        try {
+            mainVm.openProfileTab(2)
+            composeRule.setContent {
+                val liveProfile by mainVm.profile.collectAsState()
+                val liveSettings by mainVm.settings.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.ProfileScreen(
+                        mainViewModel = mainVm,
+                        profile = liveProfile,
+                        matches = emptyList(),
+                        ratingSnapshots = emptyList(),
+                        achievements = emptyList(),
+                        settings = liveSettings,
+                        onOpenMatchAnalysis = {}
+                    )
+                }
             }
-            p.copy(rapidRating = 1300)
-        }
+            composeRule.waitForIdle()
 
-        composeRule.setContent {
-            GrandmasterTheme(darkTheme = true) {
-                com.example.ui.screens.HomeScreen(
-                    profile = profile,
-                    settings = com.example.data.preferences.UserSettings(),
-                    recentMatches = emptyList(),
-                    announcements = emptyList(),
-                    dailyRewardBannerXp = null,
-                    onClaimDailyReward = {},
-                    onDismissRewardBanner = {},
-                    onStartGame = {},
-                    onOpenFischerHub = {},
-                    onOpenDailyPuzzle = {},
-                    onOpenMatchAnalysis = {},
-                    onOpenCompete = {}
-                )
+            composeRule.onNodeWithTag("profile_settings_list")
+                .performScrollToNode(hasTestTag("settings_opp_elo_plus_btn"))
+            composeRule.onNodeWithText("Default Opponent Elo: 1400").performScrollTo().assertIsDisplayed()
+
+            // Increase default opponent Elo by +50 twice -> 1500
+            composeRule.onNodeWithTag("settings_opp_elo_plus_btn").performScrollTo().performClick()
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (settingsStore.settingsFlow.first().defaultOpponentElo == 1450) return@repeat
+                Thread.sleep(10)
             }
+            composeRule.onNodeWithTag("settings_opp_elo_plus_btn").performScrollTo().performClick()
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (settingsStore.settingsFlow.first().defaultOpponentElo == 1500) return@repeat
+                Thread.sleep(10)
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Default Opponent Elo: 1500").performScrollTo().assertIsDisplayed()
+            assertEquals(1500, settingsStore.settingsFlow.first().defaultOpponentElo)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("home_list")
-            .performScrollToNode(hasTestTag("home_elo_increase_btn"))
-        composeRule.onNodeWithText("Opponent Elo: 1400").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_elo_forecast_bar").performScrollTo().assertIsDisplayed()
-
-        // Increase opponent Elo by +50 twice -> 1500
-        composeRule.onNodeWithTag("home_elo_increase_btn").performScrollTo().performClick()
-        composeRule.onNodeWithTag("home_elo_increase_btn").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Opponent Elo: 1500").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -1562,8 +1580,8 @@ class ExampleRobolectricTest {
     @Test
     fun `redesigned home screen exposes otb clock fen import untimed chip and tournament hub`() {
         var timerOpened = false
-        var importedFen: String? = null
         var competeOpened = false
+        var boardEditorOpened = false
 
         composeRule.setContent {
             GrandmasterTheme(darkTheme = true) {
@@ -1579,8 +1597,8 @@ class ExampleRobolectricTest {
                     onOpenDailyPuzzle = {},
                     onOpenMatchAnalysis = {},
                     onOpenCompete = { competeOpened = true },
-                    onImportAndReviewFen = { fen -> importedFen = fen },
-                    onOpenChessTimer = { timerOpened = true }
+                    onOpenChessTimer = { timerOpened = true },
+                    onOpenBoardEditor = { boardEditorOpened = true }
                 )
             }
         }
@@ -1589,21 +1607,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("home_open_timer_btn").performClick()
         assertTrue(timerOpened)
 
-        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("untimed_time_chip"))
-        composeRule.onNodeWithTag("untimed_time_chip").performClick()
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_open_board_editor_btn").performClick()
+        assertTrue(boardEditorOpened)
 
         composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_tournaments_card"))
         composeRule.onNodeWithTag("home_tournaments_card").performClick()
         assertTrue(competeOpened)
-
-        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_import_fen_btn"))
-        composeRule.onNodeWithTag("home_import_fen_btn").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("sample_fen_lucena").performClick()
-        composeRule.onNodeWithTag("confirm_fen_import_btn").performClick()
-        composeRule.waitForIdle()
-        assertEquals("1K1k4/1P6/8/8/8/8/r7/4R3 w - - 0 1", importedFen)
     }
 
     @Test
@@ -1884,39 +1893,78 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `home screen supports format user rating calibration and 8-tier skill selector`() {
-        val ratingUpdates = mutableListOf<Pair<String, Int>>()
-        composeRule.setContent {
-            GrandmasterTheme(darkTheme = true) {
-                HomeScreen(
-                    profile = PlayerProfileEntity(rapidRating = 1350),
-                    recentMatches = emptyList(),
-                    announcements = emptyList(),
-                    dailyRewardBannerXp = null,
-                    onClaimDailyReward = {},
-                    onDismissRewardBanner = {},
-                    onStartGame = {},
-                    onOpenFischerHub = {},
-                    onOpenDailyPuzzle = {},
-                    onOpenMatchAnalysis = {},
-                    onOpenCompete = {},
-                    onAdjustUserRating = { fmt, delta -> ratingUpdates.add(fmt to delta) }
-                )
+    fun `settings tab supports user rating calibration 8-tier skill selector untimed clock and game switches`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        vmStore.put("settingsFullVm", mainVm)
+        try {
+            mainVm.openProfileTab(2)
+            composeRule.setContent {
+                val liveProfile by mainVm.profile.collectAsState()
+                val liveSettings by mainVm.settings.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.ProfileScreen(
+                        mainViewModel = mainVm,
+                        profile = liveProfile,
+                        matches = emptyList(),
+                        ratingSnapshots = emptyList(),
+                        achievements = emptyList(),
+                        settings = liveSettings,
+                        onOpenMatchAnalysis = {}
+                    )
+                }
             }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("profile_settings_list").performScrollToNode(hasTestTag("settings_elo_plus_btn"))
+            val beforeRating = mainVm.profile.value.rapidRating
+            composeRule.onNodeWithTag("settings_elo_plus_btn").performScrollTo().performClick()
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (mainVm.profile.value.rapidRating == beforeRating + 50) return@repeat
+                Thread.sleep(10)
+            }
+            assertEquals(beforeRating + 50, mainVm.profile.value.rapidRating)
+
+            composeRule.onNodeWithTag("profile_settings_list").performScrollToNode(hasTestTag("settings_skill_row"))
+            composeRule.onNodeWithTag("settings_skill_row").performScrollToNode(hasTestTag("settings_skill_chip_6"))
+            composeRule.onNodeWithTag("settings_skill_chip_6").performClick()
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (settingsStore.settingsFlow.first().defaultOpponentElo == 1900) return@repeat
+                Thread.sleep(10)
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Default Opponent Elo: 1900").performScrollTo().assertIsDisplayed()
+
+            composeRule.onNodeWithTag("profile_settings_list").performScrollToNode(hasTestTag("untimed_time_chip"))
+            composeRule.onNodeWithTag("untimed_time_chip").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("profile_settings_list").performScrollToNode(hasTestTag("settings_notation_UCI"))
+            composeRule.onNodeWithTag("settings_notation_UCI").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("profile_settings_list").performScrollToNode(hasTestTag("settings_confirm_move_switch"))
+            composeRule.onNodeWithTag("settings_confirm_move_switch").performScrollTo().performClick()
+            composeRule.waitForIdle()
+
+            repeat(30) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val cur = settingsStore.settingsFlow.first()
+                if (cur.selectedTimeControlLabel == "Untimed" && cur.notationDisplayMode == "UCI" && cur.confirmMoveBeforeSending) {
+                    return@repeat
+                }
+                Thread.sleep(10)
+            }
+            val updated = settingsStore.settingsFlow.first()
+            assertEquals("Untimed", updated.selectedTimeControlLabel)
+            assertEquals("UCI", updated.notationDisplayMode)
+            assertTrue(updated.confirmMoveBeforeSending)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_user_rating_card"))
-        composeRule.onNodeWithTag("home_user_elo_increase_btn").performClick()
-        composeRule.waitForIdle()
-        assertEquals(listOf("RAPID" to 50), ratingUpdates)
-
-        composeRule.onNodeWithTag("home_list").performScrollToNode(hasTestTag("home_skill_row"))
-        composeRule.onNodeWithTag("home_skill_row").performScrollTo()
-        composeRule.onNodeWithTag("home_skill_row").performScrollToNode(hasTestTag("home_skill_chip_6"))
-        composeRule.onNodeWithTag("home_skill_chip_6").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Opponent Elo: 1900").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -2131,6 +2179,438 @@ class ExampleRobolectricTest {
             assertTrue(reset.backgroundNotificationsEnabled)
             assertEquals(com.example.data.SoundPack.CLASSIC_WOOD, reset.soundPack)
             assertEquals(0.85f, reset.soundVolume, 0.01f)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `uploaded fen is preserved across setup sheet changes timer updates and checkpoint restore`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val customFen = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("fenPreservationVm", gameVm)
+
+        try {
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.VS_AI,
+                    timeControl = com.example.chess.engine.TimeControl.PRESETS[4], // 5+0
+                    chosenColor = com.example.chess.engine.PieceColor.WHITE,
+                    coachDavidEnabled = true,
+                    initialFen = customFen,
+                    isRated = false
+                )
+            )
+            repeat(50) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.startFen == customFen) return@repeat
+                Thread.sleep(10)
+            }
+            assertEquals(customFen, gameVm.state.value.startFen)
+
+            // Updating active match timer keeps the custom FEN and board intact
+            gameVm.updateTimeControlForActiveMatch(com.example.chess.engine.TimeControl.PRESETS.first { it.label == "3+2" })
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals("3+2", gameVm.state.value.config.timeControl.label)
+            assertEquals(customFen, gameVm.state.value.startFen)
+            assertEquals(180_000L, gameVm.state.value.whiteTimeMs)
+
+            // Opening NewGameSetupSheet and changing settings preserves the active custom FEN
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = com.example.data.preferences.UserSettings(),
+                        onAnalyzeMatch = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("open_game_setup_btn").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("setup_fen_input").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("start_configured_game_btn").performScrollTo().performClick()
+            repeat(50) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.startFen == customFen) return@repeat
+                Thread.sleep(10)
+            }
+            assertEquals(customFen, gameVm.state.value.startFen)
+            assertTrue(gameVm.state.value.board.toFen().startsWith("6k1/5ppp/8/8/8/8/5PPP/3R2K1"))
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `notation input bar coordinates and san format toggle work on play screen`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        val gameVm = com.example.ui.viewmodel.GameViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("notationMain", mainVm)
+        vmStore.put("notationGame", gameVm)
+
+        suspend fun awaitPref(predicate: (com.example.data.preferences.UserSettings) -> Boolean) {
+            repeat(80) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                composeRule.waitForIdle()
+                if (predicate(mainVm.settings.value)) return
+                Thread.sleep(15)
+            }
+        }
+
+        try {
+            gameVm.startNewGame(
+                com.example.ui.viewmodel.GameSetupConfig(
+                    opponentMode = com.example.ui.viewmodel.PlayOpponentMode.PASS_AND_PLAY,
+                    chosenColor = com.example.chess.engine.PieceColor.WHITE
+                )
+            )
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (gameVm.state.value.board.toFen() == ChessBoard.STANDARD_FEN) return@repeat
+                Thread.sleep(10)
+            }
+
+            composeRule.setContent {
+                val liveSettings by mainVm.settings.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PlayScreen(
+                        gameViewModel = gameVm,
+                        settings = liveSettings,
+                        onAnalyzeMatch = {},
+                        onToggleNotationBar = mainVm::setShowNotationBar,
+                        onToggleShowCoordinates = mainVm::setShowCoordinates,
+                        onToggleCoordinateFormat = mainVm::setUseCoordinateNotation,
+                        onSelectNotationDisplayMode = mainVm::setNotationDisplayMode
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Expand notation input bar & wait for DataStore preference update
+            composeRule.onNodeWithTag("notation_toggle_chip").performScrollTo().performClick()
+            awaitPref { it.showNotationBar }
+
+            composeRule.onNodeWithTag("notation_move_input").performScrollTo().performTextInput("e4")
+            composeRule.onNodeWithTag("notation_move_submit_btn").performScrollTo().performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(listOf("e4"), gameVm.state.value.sanHistory)
+
+            // Switch move list display from SAN to Coordinate format ("e2-e4")
+            composeRule.onNodeWithTag("notation_format_chip").performScrollTo().performClick()
+            awaitPref { it.useCoordinateNotation }
+            composeRule.onNodeWithTag("move_history_card").performScrollTo()
+            composeRule.onNodeWithText("e2-e4", substring = true).performScrollTo().assertIsDisplayed()
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `puzzles screen supports notation move entry and renders human friendly top 3 fen review`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        val puzzleVm = com.example.ui.viewmodel.PuzzleViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("puzzleNotationMain", mainVm)
+        vmStore.put("puzzleNotationVm", puzzleVm)
+
+        try {
+            val backRankPuzzle = com.example.chess.engine.PuzzleLibrary.ALL_PUZZLES.first()
+            puzzleVm.loadPuzzle(backRankPuzzle, isDaily = false)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            val expectedUci = backRankPuzzle.solutionUci.first()
+            composeRule.setContent {
+                val liveSettings by mainVm.settings.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PuzzlesScreen(
+                        puzzleViewModel = puzzleVm,
+                        profile = PlayerProfileEntity(),
+                        attempts = emptyList(),
+                        clubMembers = emptyList(),
+                        settings = liveSettings.copy(showNotationBar = true),
+                        onToggleNotationBar = mainVm::setShowNotationBar,
+                        onToggleShowCoordinates = mainVm::setShowCoordinates,
+                        onToggleCoordinateFormat = mainVm::setUseCoordinateNotation
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("puzzles_tactics_list")
+                .performScrollToNode(hasTestTag("notation_move_input"))
+            composeRule.onNodeWithTag("notation_move_input").performTextInput(expectedUci)
+            composeRule.onNodeWithTag("notation_move_submit_btn").performClick()
+            composeRule.waitForIdle()
+
+            assertTrue(puzzleVm.state.value.uciHistory.isNotEmpty())
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `favourites persist in database and toggle in match history filter and postgame`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        vmStore.put("favMainVm", mainVm)
+        try {
+            val savedId = repository.recordCompletedMatch(
+                whiteName = "Hero",
+                blackName = "Grandmaster AI Lv.4",
+                opponentRating = 1400,
+                playerSide = PieceColor.WHITE,
+                variant = GameVariant.STANDARD,
+                category = TimeControlCategory.RAPID,
+                timeControlLabel = "10+0",
+                chess960Position = 518,
+                result = GameResult.WHITE_WIN,
+                termination = "Checkmate",
+                openingEco = "C20",
+                openingName = "King's Pawn Game",
+                movesSan = listOf("e4", "e5", "Qh5", "Nc6", "Bc4", "Nf6", "Qxf7#"),
+                startFen = ChessBoard.STANDARD_FEN,
+                finalFen = ChessBoard.STANDARD_FEN,
+                durationSeconds = 45,
+                accuracyPercent = 92.0,
+                pgnText = "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0",
+                isRated = false
+            )
+            val savedMatch = repository.getMatchById(savedId)!!
+            assertFalse(savedMatch.isFavourite)
+
+            mainVm.openProfileTab(1)
+            composeRule.setContent {
+                val allMatches by mainVm.allMatches.collectAsState()
+                val liveProfile by mainVm.profile.collectAsState()
+                val liveSettings by mainVm.settings.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.ProfileScreen(
+                        mainViewModel = mainVm,
+                        profile = liveProfile,
+                        matches = allMatches,
+                        ratingSnapshots = emptyList(),
+                        achievements = emptyList(),
+                        settings = liveSettings,
+                        onOpenMatchAnalysis = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("match_favourite_toggle_$savedId").performClick()
+            composeRule.waitForIdle()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(repository.getMatchById(savedId)!!.isFavourite)
+            assertTrue(repository.favouriteMatchesFlow.first().any { it.id == savedId })
+
+            composeRule.onNodeWithTag("history_filter_favourites").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("match_favourite_toggle_$savedId").assertIsDisplayed()
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `board editor screen edits pieces validates fen and converts pgn between san and uci`() {
+        var playedFen: String? = null
+        composeRule.setContent {
+            GrandmasterTheme(darkTheme = true) {
+                com.example.ui.screens.BoardEditorScreen(
+                    settings = com.example.data.preferences.UserSettings(),
+                    onAnalyzePosition = { _, _, _, _ -> },
+                    onPlayFromFen = { fen -> playedFen = fen }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Manual board editor controls
+        composeRule.onNodeWithTag("board_editor_list")
+            .performScrollToNode(hasTestTag("editor_palette_WQ"))
+        composeRule.onNodeWithTag("editor_palette_WQ").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("editor_tool_erase").performScrollTo().assertIsDisplayed().performClick()
+
+        // FEN editor tab
+        composeRule.onNodeWithTag("editor_tab_fen").performClick()
+        composeRule.waitForIdle()
+        val kqFen = "7k/8/5K2/8/8/8/6Q1/8 w - - 0 1"
+        composeRule.onNodeWithTag("editor_fen_input").performTextClearance()
+        composeRule.onNodeWithTag("editor_fen_input").performTextInput(kqFen)
+        composeRule.onNodeWithTag("fen_editor_list").performScrollToNode(hasTestTag("editor_fen_play_btn"))
+        composeRule.onNodeWithTag("editor_fen_play_btn").performScrollTo().performClick()
+        assertEquals(kqFen, playedFen)
+
+        composeRule.onNodeWithTag("fen_editor_list").performScrollToNode(hasTestTag("editor_apply_fen_btn"))
+        composeRule.onNodeWithTag("editor_apply_fen_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("board_editor_list").performScrollToNode(hasTestTag("editor_live_fen_text"))
+        composeRule.onNodeWithText(kqFen, substring = true).performScrollTo().assertIsDisplayed()
+
+        // PGN & SAN/UCI converter tab
+        composeRule.onNodeWithTag("editor_tab_pgn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_pgn_input").performTextClearance()
+        composeRule.onNodeWithTag("editor_pgn_input").performTextInput("1. e4 e5 2. Nf3 Nc6")
+        composeRule.onNodeWithTag("editor_pgn_parse_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("pgn_editor_list").performScrollToNode(hasTestTag("editor_notation_toggle"))
+        composeRule.onNodeWithTag("editor_notation_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pgn_editor_list").performScrollToNode(hasTestTag("editor_san_output"))
+        composeRule.onNodeWithTag("editor_san_output").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pgn_editor_list").performScrollToNode(hasTestTag("editor_uci_output"))
+        composeRule.onNodeWithTag("editor_uci_output").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("e2e4 e7e5 g1f3 b8c6", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `advance puzzles supports rush survival and animated solution replay`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val puzzleVm = com.example.ui.viewmodel.PuzzleViewModel(repository, com.example.data.SoundEffectManager())
+        vmStore.put("advPuzzleVm", puzzleVm)
+        try {
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.PuzzlesScreen(
+                        puzzleViewModel = puzzleVm,
+                        profile = PlayerProfileEntity(),
+                        attempts = emptyList(),
+                        clubMembers = emptyList(),
+                        settings = com.example.data.preferences.UserSettings()
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("puzzle_mode_PUZZLE_RUSH").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("puzzles_tactics_list")
+                .performScrollToNode(hasTestTag("puzzle_rush_banner"))
+            composeRule.onNodeWithTag("puzzle_rush_banner").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("puzzles_tactics_list")
+                .performScrollToNode(hasTestTag("puzzle_trainer_modes_row"))
+            composeRule.onNodeWithTag("puzzle_mode_SURVIVAL").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("puzzles_tactics_list")
+                .performScrollToNode(hasTestTag("puzzle_survival_banner"))
+            composeRule.onNodeWithTag("puzzle_survival_banner").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("puzzles_tactics_list")
+                .performScrollToNode(hasTestTag("puzzle_replay_solution_btn"))
+            composeRule.onNodeWithTag("puzzle_replay_solution_btn").performScrollTo().assertIsDisplayed()
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `compete screen renders auto pair leaderboard and round history`() = runBlocking<Unit> {
+        repository.ensureSeeded()
+        val settingsStore = com.example.data.preferences.SettingsDataStore(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val mainVm = com.example.ui.viewmodel.MainViewModel(repository, settingsStore)
+        vmStore.put("competeAdvVm", mainVm)
+        try {
+            val firstTournId = repository.tournamentsFlow.first().first().id
+            repository.startOrAdvanceTournamentRound(firstTournId)
+
+            composeRule.setContent {
+                val liveProfile by mainVm.profile.collectAsState()
+                val liveTournaments by mainVm.tournaments.collectAsState()
+                val liveMembers by mainVm.clubMembers.collectAsState()
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.CompeteScreen(
+                        mainViewModel = mainVm,
+                        profile = liveProfile,
+                        tournaments = liveTournaments,
+                        clubMembers = liveMembers,
+                        reports = emptyList(),
+                        announcements = emptyList(),
+                        matches = emptyList(),
+                        onStartTournamentOrChallengeGame = {}
+                    )
+                }
+            }
+            repeat(40) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (mainVm.tournaments.value.any { it.id == firstTournId && it.status == "ACTIVE" }) return@repeat
+                Thread.sleep(10)
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_auto_pair_btn"))
+            composeRule.onNodeWithTag("tournament_auto_pair_btn").performScrollTo().assertIsDisplayed()
+
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_subtab_leaderboard"))
+            composeRule.onNodeWithTag("tournament_subtab_leaderboard").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_standings_section"))
+            composeRule.onNodeWithTag("tournament_standings_section").performScrollTo().assertIsDisplayed()
+
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_subtab_history"))
+            composeRule.onNodeWithTag("tournament_subtab_history").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("tournaments_list")
+                .performScrollToNode(hasTestTag("tournament_history_section"))
+            composeRule.onNodeWithTag("tournament_history_section").performScrollTo().assertIsDisplayed()
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `endgame screen renders offline tablebase oracle badge and wdl lines`() {
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val endgameVm = com.example.ui.viewmodel.EndgameViewModel(com.example.data.SoundEffectManager())
+        vmStore.put("endgameTbVm", endgameVm)
+        try {
+            repeat(50) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (endgameVm.state.value.tablebaseResult != null) return@repeat
+                Thread.sleep(15)
+            }
+            composeRule.setContent {
+                GrandmasterTheme(darkTheme = true) {
+                    com.example.ui.screens.EndgameScreen(
+                        endgameViewModel = endgameVm,
+                        settings = com.example.data.preferences.UserSettings()
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("endgame_trainer_list")
+                .performScrollToNode(hasTestTag("endgame_tablebase_card"))
+            composeRule.onNodeWithTag("endgame_tablebase_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("tablebase_wdl_badge").performScrollTo().assertIsDisplayed()
         } finally {
             vmStore.clear()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

@@ -21,12 +21,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -35,6 +39,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -49,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.chess.engine.PieceColor
@@ -60,13 +66,18 @@ import com.example.data.local.PlayerProfileEntity
 import com.example.data.local.PuzzleAttemptEntity
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.ChessBoardView
+import com.example.ui.components.ChessNotationSection
 import com.example.ui.components.CountryFlag
 import com.example.ui.components.DailyPuzzleStreakCard
+import com.example.ui.components.InteractiveMoveHistoryCard
 import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.CrimsonRed
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.viewmodel.PuzzleStatus
+import com.example.ui.viewmodel.PuzzleTrainerMode
 import com.example.ui.viewmodel.PuzzleViewModel
 
 @Composable
@@ -76,7 +87,11 @@ fun PuzzlesScreen(
     attempts: List<PuzzleAttemptEntity>,
     clubMembers: List<ClubMemberEntity>,
     settings: UserSettings,
-    onOpenEndgameTrainer: () -> Unit = {}
+    onOpenEndgameTrainer: () -> Unit = {},
+    onToggleNotationBar: (Boolean) -> Unit = {},
+    onToggleShowCoordinates: (Boolean) -> Unit = {},
+    onToggleCoordinateFormat: (Boolean) -> Unit = {},
+    onSelectNotationDisplayMode: ((String) -> Unit)? = null
 ) {
     val state by puzzleViewModel.state.collectAsStateWithLifecycle()
     var subTab by remember { mutableIntStateOf(0) }
@@ -132,9 +147,27 @@ fun PuzzlesScreen(
                                         color = ChampionshipGold
                                     )
                                     Text(
-                                        "Tactics Streak ${profile.puzzleStreak} · Acc ${"%.0f".format(accuracyPct)}%",
+                                        "Streak ${profile.puzzleStreak} · Acc ${"%.0f".format(accuracyPct)}%",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Advance Trainer Modes",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = EmeraldPrimary
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("puzzle_trainer_modes_row")
+                            ) {
+                                items(PuzzleTrainerMode.entries) { mode ->
+                                    FilterChip(
+                                        selected = state.trainerMode == mode,
+                                        onClick = { puzzleViewModel.selectTrainerMode(mode) },
+                                        label = { Text(mode.label) },
+                                        modifier = Modifier.testTag("puzzle_mode_${mode.name}")
                                     )
                                 }
                             }
@@ -260,16 +293,125 @@ fun PuzzlesScreen(
                         }
                     }
 
-                    // Puzzle Header
+                    // Active Puzzle Rush (3:00 Sprint) Banner
+                    if (state.trainerMode == PuzzleTrainerMode.PUZZLE_RUSH) {
+                        item {
+                            val mins = state.rushTimeRemainingSec / 60
+                            val secs = state.rushTimeRemainingSec % 60
+                            val clockLabel = "%d:%02d".format(mins, secs)
+                            Surface(
+                                color = if (state.rushEnded) CrimsonRed.copy(alpha = 0.16f)
+                                else ElectricBlue.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("puzzle_rush_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            Icons.Filled.Timer,
+                                            contentDescription = null,
+                                            tint = if (state.rushEnded) CrimsonRed else ElectricBlue
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                text = if (state.rushEnded) {
+                                                    "Puzzle Rush Over · Final Score: ${state.rushScore}"
+                                                } else {
+                                                    "Puzzle Rush · $clockLabel · Score: ${state.rushScore}"
+                                                },
+                                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = if (state.rushEnded) CrimsonRed else ElectricBlue
+                                            )
+                                            Text(
+                                                text = "Strikes: ${state.rushStrikes}/3 · Best: ${settings.bestPuzzleRushScore}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (state.rushEnded) {
+                                        FilledTonalButton(
+                                            onClick = { puzzleViewModel.startPuzzleRush() },
+                                            modifier = Modifier.testTag("puzzle_rush_restart_btn")
+                                        ) {
+                                            Text("Restart Rush")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Survival (3 Lives) Banner
+                    if (state.trainerMode == PuzzleTrainerMode.SURVIVAL) {
+                        item {
+                            val hearts = "♥".repeat(state.survivalLivesRemaining.coerceIn(0, 3)) +
+                                "♡".repeat((3 - state.survivalLivesRemaining).coerceIn(0, 3))
+                            Surface(
+                                color = if (state.survivalEnded) CrimsonRed.copy(alpha = 0.16f)
+                                else EmeraldPrimary.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("puzzle_survival_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            Icons.Filled.Favorite,
+                                            contentDescription = null,
+                                            tint = if (state.survivalEnded) CrimsonRed else EmeraldPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                text = if (state.survivalEnded) {
+                                                    "Survival Ended · Score: ${state.survivalScore}"
+                                                } else {
+                                                    "Survival $hearts · Score: ${state.survivalScore}"
+                                                },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = if (state.survivalEnded) CrimsonRed else EmeraldPrimary
+                                            )
+                                            Text(
+                                                text = "No clock · 3 lives total · Best: ${settings.bestPuzzleSurvivalScore}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (state.survivalEnded) {
+                                        FilledTonalButton(
+                                            onClick = { puzzleViewModel.startSurvivalMode() },
+                                            modifier = Modifier.testTag("puzzle_survival_restart_btn")
+                                        ) {
+                                            Text("Restart Survival")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Puzzle Header + Combo Streak
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when {
+                                        state.trainerMode == PuzzleTrainerMode.PUZZLE_RUSH -> "RUSH · ${state.currentPuzzle.title}"
+                                        state.trainerMode == PuzzleTrainerMode.SURVIVAL -> "SURVIVAL · ${state.currentPuzzle.title}"
                                         state.isDailyStreakMode -> "DAILY STREAK · ${state.currentPuzzle.title}"
                                         state.isDailyChallenge -> "DAILY CHALLENGE · ${state.currentPuzzle.title}"
                                         else -> state.currentPuzzle.title
@@ -282,10 +424,36 @@ fun PuzzlesScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            if (state.comboStreak >= 2) {
+                                Surface(
+                                    color = ChampionshipGold.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("puzzle_combo_badge")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            text = "Combo x${state.comboStreak}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ChampionshipGold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     // Board
+                    val boardInteractive = state.status != PuzzleStatus.SOLVED &&
+                        !state.streakRunEnded &&
+                        !state.rushEnded &&
+                        !state.survivalEnded &&
+                        !state.isReplayingSolution
                     item {
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             ChessBoardView(
@@ -295,16 +463,44 @@ fun PuzzlesScreen(
                                 flipped = state.playerSide == PieceColor.BLACK,
                                 showCoordinates = settings.showCoordinates,
                                 selectedSquare = state.selectedSquare,
-                                legalMovesForSelected = state.legalMovesForSelected,
-                                lastMoveFrom = state.lastMoveFrom,
-                                lastMoveTo = state.lastMoveTo,
+                                legalMovesForSelected = if (settings.highlightLegalMoves) state.legalMovesForSelected else emptyList(),
+                                lastMoveFrom = if (settings.showLastMoveHighlight) state.lastMoveFrom else null,
+                                lastMoveTo = if (settings.showLastMoveHighlight) state.lastMoveTo else null,
                                 hintFrom = state.hintFrom,
                                 hintTo = state.hintTo,
-                                interactive = state.status != PuzzleStatus.SOLVED,
+                                interactive = boardInteractive,
                                 onSquareTapped = puzzleViewModel::onSquareTapped,
                                 modifier = Modifier
                                     .fillMaxWidth(settings.boardScale)
                                     .widthIn(max = 480.dp)
+                            )
+                        }
+                    }
+
+                    // Notation Controls & Move History
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChessNotationSection(
+                                showNotationBar = settings.showNotationBar,
+                                showCoordinates = settings.showCoordinates,
+                                useCoordinateNotation = settings.useCoordinateNotation,
+                                onToggleNotationBar = onToggleNotationBar,
+                                onToggleShowCoordinates = onToggleShowCoordinates,
+                                onToggleCoordinateNotation = onToggleCoordinateFormat,
+                                onSubmitNotationMove = puzzleViewModel::submitNotationMove,
+                                isMoveInputEnabled = boardInteractive && state.board.sideToMove == state.playerSide,
+                                notationDisplayMode = settings.notationDisplayMode,
+                                onSelectNotationDisplayMode = onSelectNotationDisplayMode
+                            )
+                            InteractiveMoveHistoryCard(
+                                sanMoves = state.sanHistory,
+                                displayedPly = state.sanHistory.size,
+                                onJumpToPly = {},
+                                startingSide = state.playerSide,
+                                emptyHint = "Tap pieces or enter notation to solve",
+                                uciMoves = state.uciHistory,
+                                useCoordinateNotation = settings.useCoordinateNotation,
+                                notationDisplayMode = settings.notationDisplayMode
                             )
                         }
                     }
@@ -366,41 +562,54 @@ fun PuzzlesScreen(
                         }
 
                         Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = puzzleViewModel::requestHint,
-                                enabled = state.status != PuzzleStatus.SOLVED && !state.streakRunEnded,
-                                modifier = Modifier.weight(1f).testTag("puzzle_hint_btn")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Filled.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Hint")
+                                FilledTonalButton(
+                                    onClick = puzzleViewModel::requestHint,
+                                    enabled = state.status != PuzzleStatus.SOLVED && !state.streakRunEnded && !state.rushEnded && !state.survivalEnded && !state.isReplayingSolution,
+                                    modifier = Modifier.weight(1f).testTag("puzzle_hint_btn")
+                                ) {
+                                    Icon(Icons.Filled.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Hint")
+                                }
+                                FilledTonalButton(
+                                    onClick = puzzleViewModel::retryPuzzle,
+                                    modifier = Modifier.weight(1f).testTag("puzzle_retry_btn")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (state.isDailyStreakMode || state.trainerMode == PuzzleTrainerMode.PUZZLE_RUSH || state.trainerMode == PuzzleTrainerMode.SURVIVAL) "Restart" else "Retry")
+                                }
+                                Button(
+                                    onClick = puzzleViewModel::nextTrainingPuzzle,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                                    modifier = Modifier.weight(1f).testTag("puzzle_next_btn")
+                                ) {
+                                    Text(
+                                        when {
+                                            state.isDailyStreakMode && state.streakRunEnded -> "New Run"
+                                            state.isDailyStreakMode -> "Next Streak"
+                                            state.trainerMode == PuzzleTrainerMode.PUZZLE_RUSH && state.rushEnded -> "New Rush"
+                                            state.trainerMode == PuzzleTrainerMode.SURVIVAL && state.survivalEnded -> "New Survival"
+                                            else -> "Next"
+                                        }
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
                             }
-                            FilledTonalButton(
-                                onClick = puzzleViewModel::retryPuzzle,
-                                modifier = Modifier.weight(1f).testTag("puzzle_retry_btn")
+                            OutlinedButton(
+                                onClick = puzzleViewModel::replaySolution,
+                                enabled = !state.isReplayingSolution && state.currentPuzzle.solutionUci.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth().testTag("puzzle_replay_solution_btn")
                             ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (state.isDailyStreakMode) "Restart" else "Retry")
-                            }
-                            Button(
-                                onClick = puzzleViewModel::nextTrainingPuzzle,
-                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
-                                modifier = Modifier.weight(1f).testTag("puzzle_next_btn")
-                            ) {
-                                Text(
-                                    when {
-                                        state.isDailyStreakMode && state.streakRunEnded -> "New Run"
-                                        state.isDailyStreakMode -> "Next Streak"
-                                        else -> "Next"
-                                    }
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.isReplayingSolution) "Replaying Solution..." else "Play Solution")
                             }
                         }
                     }

@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,15 +23,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Casino
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Groups
@@ -45,15 +39,15 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,7 +57,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,8 +75,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.chess.engine.DailyPuzzleStreakLogic
 import com.example.chess.engine.GameVariant
+import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PuzzleLibrary
-import com.example.chess.engine.TimeControl
 import com.example.data.RatingCalculator
 import com.example.data.local.AnnouncementEntity
 import com.example.data.local.MatchHistoryEntity
@@ -91,23 +84,16 @@ import com.example.data.local.PlayerProfileEntity
 import com.example.data.local.TournamentEntity
 import com.example.data.preferences.AccountMode
 import com.example.data.preferences.UserSettings
-import com.example.ui.components.CoachDavidOptionToggle
 import com.example.ui.components.CountryFlag
-import com.example.ui.components.FenImportDialog
-import com.example.ui.components.TimeControlPickerSection
-import com.example.ui.theme.BoardTheme
 import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PieceStyle
 import com.example.ui.viewmodel.GameSetupConfig
 import com.example.ui.viewmodel.PlayOpponentMode
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun HomeScreen(
     profile: PlayerProfileEntity,
@@ -134,50 +120,56 @@ fun HomeScreen(
     onSaveTimeControlPreference: (Boolean, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     onSetCoachDavidDefault: (Boolean) -> Unit = {},
     onImportAndReviewFen: (String) -> Unit = {},
+    onPlayFromFen: (String) -> Unit = {},
     onOpenChessTimer: () -> Unit = {},
     onAdjustUserRating: (String, Int) -> Unit = { _, _ -> },
+    onOpenSettings: () -> Unit = {},
+    onOpenBoardEditor: () -> Unit = {},
+    onOpenPuzzlesHub: () -> Unit = onOpenDailyPuzzle,
     tournaments: List<TournamentEntity> = emptyList()
 ) {
     val dailyPuzzle = PuzzleLibrary.puzzleForDate(LocalDate.now())
     val todayClaimed = profile.lastDailyClaimEpochDay == LocalDate.now().toEpochDay()
     val level = RatingCalculator.levelForXp(profile.xp)
 
-    var useCustomTime by remember(settings.useCustomTimeDefault) { mutableStateOf(settings.useCustomTimeDefault) }
-    var selectedPreset by remember(settings.selectedTimeControlLabel) {
-        mutableStateOf(TimeControl.fromLabel(settings.selectedTimeControlLabel))
-    }
-    var customMinutes by remember(settings.customMinutes) { mutableIntStateOf(settings.customMinutes) }
-    var customSeconds by remember(settings.customSeconds) { mutableIntStateOf(settings.customSeconds) }
-    var customInc by remember(settings.customIncrementSec) { mutableIntStateOf(settings.customIncrementSec) }
-    var coachDavidEnabled by remember(settings.coachDavidDefault) { mutableStateOf(settings.coachDavidDefault) }
-    var selectedOppElo by remember { mutableIntStateOf(1400) }
     var matchPendingDelete by remember { mutableStateOf<MatchHistoryEntity?>(null) }
-    var showFenImportDialog by remember { mutableStateOf(false) }
 
-    val activeTimeControl = remember(useCustomTime, selectedPreset, customMinutes, customSeconds, customInc) {
-        if (useCustomTime) TimeControl.custom(customMinutes, customSeconds, customInc) else selectedPreset
+    val activeTimeControl = remember(
+        settings.useCustomTimeDefault,
+        settings.selectedTimeControlLabel,
+        settings.customMinutes,
+        settings.customSeconds,
+        settings.customIncrementSec
+    ) { settings.effectiveTimeControl() }
+
+    val activeFormatKey = if (settings.defaultVariant == GameVariant.FISCHER960) {
+        "FISCHER960"
+    } else {
+        activeTimeControl.category.name
     }
-    val activeFormatKey = activeTimeControl.category.name
-    val activeFormatLabel = activeTimeControl.category.displayName
     val activeUserRating = remember(profile, activeFormatKey) {
         when (activeFormatKey) {
             "BULLET" -> profile.bulletRating
             "BLITZ" -> profile.blitzRating
             "CLASSICAL" -> profile.classicalRating
+            "FISCHER960" -> profile.fischerRating
             else -> profile.rapidRating
         }
     }
-    val homeEloStakes = remember(activeUserRating, selectedOppElo) {
-        RatingCalculator.calculateExpectedStakes(activeUserRating, selectedOppElo, 10)
+    val preferredSide = remember(settings.preferredColor) {
+        when (settings.preferredColor.uppercase()) {
+            "WHITE" -> PieceColor.WHITE
+            "BLACK" -> PieceColor.BLACK
+            else -> null
+        }
     }
-    val homeDrawProb = (100 - homeEloStakes.winProbabilityPct - homeEloStakes.lossProbabilityPct).coerceAtLeast(0)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("home_list"),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Compact Executive Command Hero
+        // 1. Clean Player Hero & Quick Play Card
         item {
             Box(
                 modifier = Modifier
@@ -217,7 +209,7 @@ fun HomeScreen(
                         Surface(
                             color = EmeraldPrimary.copy(alpha = 0.24f),
                             shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.clickable(onClick = onOpenAccountChoice)
+                            modifier = Modifier.weight(1f, fill = false).clickable(onClick = onOpenAccountChoice)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -239,16 +231,37 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        Surface(
-                            color = ChampionshipGold.copy(alpha = 0.28f),
-                            shape = RoundedCornerShape(999.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = "Lv.$level · $activeUserRating Elo",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ChampionshipGold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                            Surface(
+                                color = ChampionshipGold.copy(alpha = 0.28f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "Lv.$level · $activeUserRating",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ChampionshipGold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(
+                                color = Color(0x660F172A),
+                                shape = CircleShape
+                            ) {
+                                IconButton(
+                                    onClick = onOpenSettings,
+                                    modifier = Modifier.size(40.dp).testTag("home_open_settings_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Settings,
+                                        contentDescription = "Open Game Settings",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -259,8 +272,9 @@ fun HomeScreen(
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
+                        val colorText = settings.preferredColor.lowercase().replaceFirstChar { it.uppercase() }
                         Text(
-                            text = "Match Clock · FEN Review · Tournaments · Coach David",
+                            text = "${activeTimeControl.label} · Lv.${settings.defaultAiSkill} (${settings.defaultOpponentElo} Elo) · Play $colorText",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFCBD5E1),
                             maxLines = 1,
@@ -275,28 +289,22 @@ fun HomeScreen(
                                     onStartGame(
                                         GameSetupConfig(
                                             opponentMode = PlayOpponentMode.VS_AI,
-                                            variant = GameVariant.STANDARD,
+                                            variant = settings.defaultVariant,
                                             timeControl = activeTimeControl,
-                                            aiSkillLevel = RatingCalculator.skillLevelForElo(selectedOppElo),
-                                            customOpponentRating = selectedOppElo,
-                                            coachDavidEnabled = coachDavidEnabled
+                                            aiSkillLevel = settings.defaultAiSkill,
+                                            chosenColor = preferredSide,
+                                            customOpponentRating = settings.defaultOpponentElo,
+                                            coachDavidEnabled = settings.coachDavidDefault
                                         )
                                     )
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1.3f).testTag("home_quick_play_btn")
+                                modifier = Modifier.weight(1.35f).testTag("home_quick_play_btn")
                             ) {
                                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Play ${activeTimeControl.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            FilledTonalButton(
-                                onClick = onOpenFischerHub,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier.testTag("home_fischer_btn")
-                            ) {
-                                Text("960")
                             }
                             FilledTonalButton(
                                 onClick = onOpenChessTimer,
@@ -307,186 +315,14 @@ fun HomeScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Clock")
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Match Timer, FEN Shortcut, Coach & Elo Builder
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TimeControlPickerSection(
-                        selectedPreset = selectedPreset,
-                        useCustomTime = useCustomTime,
-                        customMinutes = customMinutes,
-                        customSeconds = customSeconds,
-                        customIncrementSec = customInc,
-                        onSelectPreset = { tc ->
-                            useCustomTime = false
-                            selectedPreset = tc
-                            onSaveTimeControlPreference(false, tc.label, customMinutes, customSeconds, customInc)
-                        },
-                        onSelectCustomMode = {
-                            useCustomTime = true
-                            onSaveTimeControlPreference(true, selectedPreset.label, customMinutes, customSeconds, customInc)
-                        },
-                        onCustomChanged = { m, s, inc ->
-                            customMinutes = m
-                            customSeconds = s
-                            customInc = inc
-                            useCustomTime = true
-                            onSaveTimeControlPreference(true, selectedPreset.label, m, s, inc)
-                        }
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = onOpenChessTimer,
-                            modifier = Modifier.weight(1f).testTag("home_timer_card_btn")
-                        ) {
-                            Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("OTB Chess Clock")
-                        }
-                        FilledTonalButton(
-                            onClick = { showFenImportDialog = true },
-                            modifier = Modifier.weight(1f).testTag("home_import_fen_btn")
-                        ) {
-                            Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import & Review FEN")
-                        }
-                    }
-
-                    CoachDavidOptionToggle(
-                        enabled = coachDavidEnabled,
-                        onToggle = { checked ->
-                            coachDavidEnabled = checked
-                            onSetCoachDavidDefault(checked)
-                        }
-                    )
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("home_elo_selector")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            // User's active format rating & quick calibration
-                            Row(
-                                modifier = Modifier.fillMaxWidth().testTag("home_user_rating_card"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            FilledTonalButton(
+                                onClick = onOpenSettings,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("home_open_game_settings_chip")
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(
-                                        text = "Your $activeFormatLabel Rating: $activeUserRating",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = ChampionshipGold
-                                    )
-                                    Text(
-                                        text = "Peak ${profile.highestRating} · Bullet ${profile.bulletRating} · Blitz ${profile.blitzRating} · Rapid ${profile.rapidRating}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilledTonalButton(
-                                        onClick = { onAdjustUserRating(activeFormatKey, -50) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("home_user_elo_decrease_btn")
-                                    ) { Text("-50") }
-                                    FilledTonalButton(
-                                        onClick = { onAdjustUserRating(activeFormatKey, 50) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("home_user_elo_increase_btn")
-                                    ) { Text("+50") }
-                                }
-                            }
-
-                            // Opponent AI Elo + 8-tier Skill Option selector
-                            val activeSkill = RatingCalculator.skillLevelForElo(selectedOppElo)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(
-                                        text = "Opponent Elo: $selectedOppElo",
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                    Text(
-                                        text = "AI Skill Lv.$activeSkill (${homeSkillTierLabel(activeSkill)}) · Your $activeFormatLabel $activeUserRating",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilledTonalButton(
-                                        onClick = { selectedOppElo = (selectedOppElo - 50).coerceIn(650, 2400) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("home_elo_decrease_btn")
-                                    ) { Text("-50") }
-                                    Button(
-                                        onClick = { selectedOppElo = (selectedOppElo + 50).coerceIn(650, 2400) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("home_elo_increase_btn")
-                                    ) { Text("+50 Elo") }
-                                }
-                            }
-
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("home_skill_row")
-                            ) {
-                                items((1..8).toList()) { lvl ->
-                                    val tierElo = RatingCalculator.eloForSkillLevel(lvl)
-                                    FilterChip(
-                                        selected = activeSkill == lvl,
-                                        onClick = { selectedOppElo = tierElo },
-                                        label = { Text("Lv.$lvl ${homeSkillTierLabel(lvl)} $tierElo") },
-                                        modifier = Modifier.testTag("home_skill_chip_$lvl")
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth().testTag("home_elo_forecast_bar"),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Win ${homeEloStakes.winProbabilityPct}% (+${homeEloStakes.winDelta})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = EmeraldPrimary
-                                )
-                                Text(
-                                    text = "Draw $homeDrawProb%",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "Loss ${homeEloStakes.lossProbabilityPct}% (${homeEloStakes.lossDelta})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFFEF4444)
-                                )
+                                Icon(Icons.Filled.Tune, contentDescription = "Game Settings", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Options")
                             }
                         }
                     }
@@ -494,11 +330,11 @@ fun HomeScreen(
             }
         }
 
-        // 3. Play & Versus Section
+        // 2. Clean 2-Column Activity Hub Grid
         item {
             HomeSectionHeader(
-                title = "Play & Versus",
-                subtitle = "Solo engine, Chess960, nearby Bluetooth & Blind Audio"
+                title = "Play & Train",
+                subtitle = "Everything organized cleanly in one tap"
             )
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -507,22 +343,56 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ArenaModeTile(
-                        title = "Play vs AI",
-                        subtitle = "${activeTimeControl.label} · $selectedOppElo Elo",
-                        icon = Icons.Filled.SmartToy,
+                        title = "Advance Puzzles",
+                        subtitle = "Rush 3:00 · Survival 3♥",
+                        icon = Icons.Filled.Extension,
                         accent = EmeraldPrimary,
-                        modifier = Modifier.weight(1f).testTag("mode_vs_ai"),
-                        onClick = {
-                            onStartGame(
-                                GameSetupConfig(
-                                    opponentMode = PlayOpponentMode.VS_AI,
-                                    timeControl = activeTimeControl,
-                                    aiSkillLevel = RatingCalculator.skillLevelForElo(selectedOppElo),
-                                    customOpponentRating = selectedOppElo,
-                                    coachDavidEnabled = coachDavidEnabled
-                                )
-                            )
-                        }
+                        modifier = Modifier.weight(1f).testTag("home_puzzles_tile"),
+                        onClick = onOpenPuzzlesHub
+                    )
+                    ArenaModeTile(
+                        title = "Board & PGN Editor",
+                        subtitle = "FEN, PGN & SAN/UCI",
+                        icon = Icons.Filled.Edit,
+                        accent = Color(0xFF38BDF8),
+                        modifier = Modifier.weight(1f).testTag("home_open_board_editor_btn"),
+                        onClick = onOpenBoardEditor
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val featuredTournament = tournaments.firstOrNull { it.status == "ACTIVE" } ?: tournaments.firstOrNull()
+                    ArenaModeTile(
+                        title = "Tournaments",
+                        subtitle = featuredTournament?.let { "Rd ${it.currentRound}/${it.maxRounds} · Auto-Pair" }
+                            ?: "Swiss, Leaderboard & History",
+                        icon = Icons.Filled.EmojiEvents,
+                        accent = ChampionshipGold,
+                        modifier = Modifier.weight(1f).testTag("home_tournaments_card"),
+                        onClick = onOpenCompete
+                    )
+                    ArenaModeTile(
+                        title = "Endgames & Tablebase",
+                        subtitle = "<=6-Piece Exact Oracle",
+                        icon = Icons.Filled.School,
+                        accent = Color(0xFFF59E0B),
+                        modifier = Modifier.weight(1f).testTag("mode_endgame_trainer"),
+                        onClick = onOpenEndgameTrainer
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ArenaModeTile(
+                        title = "Analyze & Explorer",
+                        subtitle = "Openings, PGN & Eval",
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                        accent = ElectricBlue,
+                        modifier = Modifier.weight(1f).testTag("mode_opening_explorer"),
+                        onClick = onOpenOpeningExplorer
                     )
                     ArenaModeTile(
                         title = "Fischer 960",
@@ -538,14 +408,6 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ArenaModeTile(
-                        title = "Bluetooth Friend",
-                        subtitle = "Wireless Nearby Match",
-                        icon = Icons.Filled.Bluetooth,
-                        accent = Color(0xFF8B5CF6),
-                        modifier = Modifier.weight(1f).testTag("mode_bluetooth_friend"),
-                        onClick = onOpenBluetoothLobby
-                    )
-                    ArenaModeTile(
                         title = "Pass & Play",
                         subtitle = "${activeTimeControl.label} · Same Device",
                         icon = Icons.Filled.Groups,
@@ -556,10 +418,18 @@ fun HomeScreen(
                                 GameSetupConfig(
                                     opponentMode = PlayOpponentMode.PASS_AND_PLAY,
                                     timeControl = activeTimeControl,
-                                    coachDavidEnabled = coachDavidEnabled
+                                    coachDavidEnabled = settings.coachDavidDefault
                                 )
                             )
                         }
+                    )
+                    ArenaModeTile(
+                        title = "Bluetooth Friend",
+                        subtitle = "Wireless Nearby Match",
+                        icon = Icons.Filled.Bluetooth,
+                        accent = Color(0xFF8B5CF6),
+                        modifier = Modifier.weight(1f).testTag("mode_bluetooth_friend"),
+                        onClick = onOpenBluetoothLobby
                     )
                 }
                 Row(
@@ -567,24 +437,8 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ArenaModeTile(
-                        title = "Spectate Clash",
-                        subtitle = "2250 Engines · ${BoardTheme.entries.size} Boards",
-                        icon = Icons.Filled.Visibility,
-                        accent = Color(0xFF06B6D4),
-                        modifier = Modifier.weight(1f).testTag("mode_spectate"),
-                        onClick = {
-                            onStartGame(
-                                GameSetupConfig(
-                                    opponentMode = PlayOpponentMode.SPECTATOR,
-                                    timeControl = activeTimeControl,
-                                    coachDavidEnabled = coachDavidEnabled
-                                )
-                            )
-                        }
-                    )
-                    ArenaModeTile(
                         title = "Blind Audio Chess",
-                        subtitle = "Voice, Haptics & TalkBack",
+                        subtitle = "Voice & TalkBack Mode",
                         icon = Icons.Filled.AccessibilityNew,
                         accent = Color(0xFF22D3EE),
                         modifier = Modifier.weight(1f).testTag("mode_blind_chess"),
@@ -593,176 +447,27 @@ fun HomeScreen(
                                 GameSetupConfig(
                                     opponentMode = PlayOpponentMode.VS_AI,
                                     timeControl = activeTimeControl,
+                                    aiSkillLevel = settings.defaultAiSkill,
+                                    customOpponentRating = settings.defaultOpponentElo,
                                     coachDavidEnabled = true,
                                     isBlindMode = true
                                 )
                             )
                         }
                     )
+                    ArenaModeTile(
+                        title = "Logical Graphs",
+                        subtitle = "Rating & Accuracy Trends",
+                        icon = Icons.Filled.Hub,
+                        accent = Color(0xFFA855F7),
+                        modifier = Modifier.weight(1f).testTag("mode_logical_graphs"),
+                        onClick = onOpenLogicalGraphs
+                    )
                 }
             }
         }
 
-        // 4. Study, FEN & Analytics Section
-        item {
-            HomeSectionHeader(
-                title = "Study, FEN & Analytics",
-                subtitle = "Import positions, review lines, master openings & endgames"
-            )
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    ArenaModeTile(
-                        title = "Import FEN & Review",
-                        subtitle = "Validate & Analyze Board",
-                        icon = Icons.Filled.Code,
-                        accent = Color(0xFF38BDF8),
-                        modifier = Modifier.weight(1f).testTag("mode_import_fen"),
-                        onClick = { showFenImportDialog = true }
-                    )
-                    ArenaModeTile(
-                        title = "Opening Explorer",
-                        subtitle = "Master Lines & Win Rates",
-                        icon = Icons.AutoMirrored.Filled.MenuBook,
-                        accent = ChampionshipGold,
-                        modifier = Modifier.weight(1f).testTag("mode_opening_explorer"),
-                        onClick = onOpenOpeningExplorer
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    ArenaModeTile(
-                        title = "Endgame Trainer",
-                        subtitle = "K+Q, K+R & Mate Patterns",
-                        icon = Icons.Filled.School,
-                        accent = Color(0xFFF59E0B),
-                        modifier = Modifier.weight(1f).testTag("mode_endgame_trainer"),
-                        onClick = onOpenEndgameTrainer
-                    )
-                    ArenaModeTile(
-                        title = "Engine Analysis",
-                        subtitle = "Best Lines & Game Review",
-                        icon = Icons.Filled.Analytics,
-                        accent = EmeraldPrimary,
-                        modifier = Modifier.weight(1f).testTag("mode_engine_analysis"),
-                        onClick = onOpenOpeningExplorer
-                    )
-                }
-                ArenaModeTile(
-                    title = "Logical Graphs & Performance Radar",
-                    subtitle = "Track Rating Progression, White/Black Outcomes & Accuracy Trends",
-                    icon = Icons.Filled.Hub,
-                    accent = Color(0xFFA855F7),
-                    modifier = Modifier.fillMaxWidth().testTag("mode_logical_graphs"),
-                    onClick = onOpenLogicalGraphs
-                )
-            }
-        }
-
-        // 5. Tournament Schedule Strip
-        item {
-            val featured = tournaments.firstOrNull { it.status == "ACTIVE" } ?: tournaments.firstOrNull()
-            val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
-            val nextTimeText = featured?.let {
-                val rdIdx = (it.currentRound - 1).coerceAtLeast(0)
-                val nextMs = it.startTimeMs + (rdIdx * it.roundIntervalMinutes * 60_000L)
-                Instant.ofEpochMilli(nextMs).atZone(ZoneId.systemDefault()).format(timeFmt)
-            }
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenCompete)
-                    .testTag("home_tournaments_card")
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(ChampionshipGold.copy(alpha = 0.18f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = ChampionshipGold)
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("Tournament Schedule & Simul Hub", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = if (featured != null) {
-                                        "${featured.title} · Rd ${featured.currentRound}/${featured.maxRounds} · ${featured.playerCount} Players"
-                                    } else {
-                                        "Multi-player Swiss, Win-Based & Simultaneous Organize+Play"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        FilledTonalButton(onClick = onOpenCompete) {
-                            Text("Open")
-                        }
-                    }
-                    if (featured != null) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(color = EmeraldPrimary.copy(alpha = 0.14f), shape = RoundedCornerShape(6.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(13.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Next Rd $nextTimeText · Every ${featured.roundIntervalMinutes}m",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = EmeraldPrimary
-                                    )
-                                }
-                            }
-                            if (featured.scoringMode == "WIN_ADVANCE") {
-                                Surface(color = ChampionshipGold.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "Win-Based",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ChampionshipGold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            if (featured.simultaneousMode) {
-                                Surface(color = ElectricBlue.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "Simultaneous",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ElectricBlue,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Daily Chess Puzzle & Streak Card
+        // 3. Daily Chess Puzzle & Streak Card
         item {
             val todayEpoch = LocalDate.now().toEpochDay()
             val dailyStreakDays = DailyPuzzleStreakLogic.effectiveStreak(
@@ -851,7 +556,7 @@ fun HomeScreen(
             }
         }
 
-        // 7. Daily Login XP Bonus
+        // 4. Daily Login XP Bonus
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -908,7 +613,7 @@ fun HomeScreen(
             }
         }
 
-        // 8. Theme, Custom Background & Compare Card
+        // 5. Theme Studio Shortcut
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -967,7 +672,7 @@ fun HomeScreen(
             }
         }
 
-        // 9. Recent Matches & Full History
+        // 6. Recent & Starred Matches
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -991,7 +696,7 @@ fun HomeScreen(
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(
-                        text = "No matches completed yet. Every finished or saved game is automatically stored in your permanent PGN Match History.",
+                        text = "No matches completed yet. Finished or saved games appear here and can be starred to Favourites.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -1015,12 +720,23 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${m.whiteName} vs ${m.blackName}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (m.isFavourite) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Star,
+                                                contentDescription = "Favourite Match",
+                                                tint = ChampionshipGold,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            text = "${m.whiteName} vs ${m.blackName}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Text(
                                         text = "${m.variant} · ${m.timeControlLabel} · ${m.openingName}",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -1061,7 +777,7 @@ fun HomeScreen(
             }
         }
 
-        // 10. Announcements & Local Club Notice
+        // 7. Announcements
         if (announcements.isNotEmpty()) {
             item {
                 HomeSectionHeader(
@@ -1101,17 +817,6 @@ fun HomeScreen(
                 }
             }
         }
-    }
-
-    if (showFenImportDialog) {
-        FenImportDialog(
-            settings = settings,
-            onDismiss = { showFenImportDialog = false },
-            onImportAndReview = { fen ->
-                showFenImportDialog = false
-                onImportAndReviewFen(fen)
-            }
-        )
     }
 
     matchPendingDelete?.let { target ->
@@ -1193,15 +898,3 @@ private fun ArenaModeTile(
         }
     }
 }
-
-private fun homeSkillTierLabel(level: Int): String = when (level.coerceIn(1, 8)) {
-    1 -> "Beginner"
-    2 -> "Casual"
-    3 -> "Club"
-    4 -> "Solid"
-    5 -> "Strong"
-    6 -> "Expert"
-    7 -> "Master"
-    else -> "GM"
-}
-

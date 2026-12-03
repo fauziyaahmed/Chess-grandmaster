@@ -86,7 +86,8 @@ data class MatchHistoryEntity(
     val durationSeconds: Long,
     val accuracyPercent: Double,
     val pgnText: String,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val isFavourite: Boolean = false
 )
 
 @Entity(tableName = "rating_snapshots")

@@ -3,6 +3,7 @@ package com.example
 import com.example.chess.engine.Chess960
 import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.ChessEngine
+import com.example.chess.engine.EngineEvaluation
 import com.example.chess.engine.GameResult
 import com.example.chess.engine.GameVariant
 import com.example.chess.engine.MoveClassification
@@ -13,6 +14,7 @@ import com.example.chess.engine.PuzzleLibrary
 import com.example.chess.engine.Square
 import com.example.chess.engine.TerminationReason
 import com.example.data.RatingCalculator
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -832,4 +834,147 @@ class ChessEngineUnitTest {
         assertTrue(com.example.ui.components.isMatchWinningMove(winningMove, PieceColor.WHITE))
         assertFalse(com.example.ui.components.isMatchWinningMove(blunderMove, PieceColor.WHITE))
     }
+
+    @Test
+    fun `human move explainer gives conversational tips for mate captures and development`() {
+        // Mate in 1 position: white Rh8# or Qd8#
+        val mateFen = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+        val mateBoard = ChessBoard.fromFen(mateFen)
+        val mateMove = mateBoard.generateLegalMoves().first { mateBoard.toSan(it) == "Rd8#" }
+        val mateAfter = mateBoard.makeMove(mateMove)
+        val mateExplanation = com.example.chess.engine.HumanMoveExplainer.explainCandidateMove(
+            boardBefore = mateBoard,
+            move = mateMove,
+            boardAfter = mateAfter,
+            rankIndex = 0,
+            evalAfter = EngineEvaluation(
+                centipawnsWhite = 30000,
+                mateIn = 1,
+                bestMove = null,
+                bestMoveSan = "",
+                pvSan = emptyList(),
+                depth = 1,
+                nodes = 1L
+            )
+        )
+        assertEquals("Winning Mate", mateExplanation.roleLabel)
+        assertTrue(
+            "Expected friendly mate explanation, got: ${mateExplanation.reason}",
+            mateExplanation.reason.contains("Checkmate", ignoreCase = true)
+        )
+        assertFalse(mateExplanation.reason.contains("cp", ignoreCase = true))
+
+        // Standard opening development move: Nf3
+        val startBoard = ChessBoard.standard()
+        val nf3 = startBoard.generateLegalMoves().first { startBoard.toSan(it) == "Nf3" }
+        val nf3After = startBoard.makeMove(nf3)
+        val devExplanation = com.example.chess.engine.HumanMoveExplainer.explainCandidateMove(
+            boardBefore = startBoard,
+            move = nf3,
+            boardAfter = nf3After,
+            rankIndex = 1,
+            evalAfter = EngineEvaluation(
+                centipawnsWhite = 25,
+                mateIn = null,
+                bestMove = null,
+                bestMoveSan = "",
+                pvSan = emptyList(),
+                depth = 1,
+                nodes = 1L
+            )
+        )
+        assertEquals("Safe Option", devExplanation.roleLabel)
+        assertTrue(
+            "Expected friendly Knight development advice, got: ${devExplanation.reason}",
+            devExplanation.reason.contains("Knight", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun `coach david and fen review top 3 moves include plain-language guidance`() = runBlocking<Unit> {
+        val engine = ChessEngine()
+        val fen = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 2 3"
+        val board = ChessBoard.fromFen(fen)
+
+        val coach = com.example.chess.coach.EngineCoachDavidRepository(engine)
+        val top3Feedback = coach.answerCoachQuery(
+            queryType = com.example.chess.coach.CoachQueryType.CANDIDATE_LINES,
+            currentBoard = board,
+            sanHistory = listOf("e4", "e5", "Nf3", "Nc6", "Bc4"),
+            lastPlayedSan = "Bc4",
+            lastEvalBefore = null,
+            lastMoveGrade = null
+        )
+        assertTrue(top3Feedback.headline.contains("Top 3"))
+        assertTrue(top3Feedback.candidateExplanations.isNotEmpty())
+        assertFalse(top3Feedback.candidateExplanations.first().contains("Depth", ignoreCase = true))
+
+        val fenReview = engine.reviewPositionFen(board, topN = 3)
+        assertEquals(board.toFen(), fenReview.normalizedFen)
+        assertTrue(fenReview.topCandidateLines.isNotEmpty())
+        assertTrue(
+            fenReview.topCandidateLines.all { it.humanGuidance.isNotBlank() }
+        )
+    }
+
+    @Test
+    fun `coordinate UCI formatter converts standard and promotion moves cleanly`() {
+        assertEquals("e2-e4", com.example.ui.components.formatCoordinateUci("e2e4"))
+        assertEquals("e7-e8=Q", com.example.ui.components.formatCoordinateUci("e7e8q"))
+    }
+
+    @Test
+    fun `chess pgn codec parses headers strips comments and converts SAN and UCI`() {
+        val samplePgn = """
+            [Event "Test Rapid"]
+            [White "Alice"]
+            [Black "Bob"]
+            [Result "1-0"]
+
+            1. e4 {King pawn opening} e5 (1... c5 2. Nf3) 2. Nf3 Nc6 3. Bb5 1-0
+        """.trimIndent()
+
+        val parsed = com.example.chess.engine.ChessPgnCodec.parsePgn(samplePgn)
+        assertEquals(null, parsed.errorMessage)
+        assertEquals("Alice", parsed.headers["White"])
+        assertEquals("Bob", parsed.headers["Black"])
+        assertEquals("1-0", parsed.resultToken)
+        assertEquals(listOf("e4", "e5", "Nf3", "Nc6", "Bb5"), parsed.sanMoves)
+        assertEquals(listOf("e2e4", "e7e5", "g1f3", "b8c6", "f1b5"), parsed.uciMoves)
+
+        val uciBack = com.example.chess.engine.ChessPgnCodec.convertMoveSequence("e2e4 e7e5 g1f3")
+        assertEquals(null, uciBack.errorMessage)
+        assertEquals(listOf("e4", "e5", "Nf3"), uciBack.sanMoves)
+        assertEquals("1. e4 e5 2. Nf3", uciBack.formattedSanText)
+        assertEquals("e2e4 e7e5 g1f3", uciBack.formattedUciText)
+    }
+
+    @Test
+    fun `endgame tablebase evaluates 6-or-fewer piece positions and rejects larger boards`() {
+        // Too many pieces (>6) -> unsupported
+        val standardProbe = com.example.chess.engine.EndgameTablebase.probe(ChessBoard.standard())
+        assertFalse(standardProbe.isSupported)
+        assertEquals(32, standardProbe.pieceCount)
+
+        // KQvK -> Winning for White
+        val kqvk = ChessBoard.fromFen("7k/8/5K2/8/8/8/6Q1/8 w - - 0 1")
+        val kqProbe = com.example.chess.engine.EndgameTablebase.probe(kqvk)
+        assertTrue(kqProbe.isSupported)
+        assertEquals(3, kqProbe.pieceCount)
+        assertEquals(com.example.chess.engine.TablebaseWdl.WIN, kqProbe.wdl)
+        assertTrue(kqProbe.rankedMoves.isNotEmpty())
+
+        // KNNvK -> Theoretical Draw
+        val knnvk = ChessBoard.fromFen("7k/8/5K2/8/8/4N3/5N2/8 w - - 0 1")
+        val knnProbe = com.example.chess.engine.EndgameTablebase.probe(knnvk)
+        assertTrue(knnProbe.isSupported)
+        assertEquals(com.example.chess.engine.TablebaseWdl.DRAW, knnProbe.wdl)
+
+        // KPvK with White King directly supporting e5 pawn ahead of pawn -> Winning
+        val kpvkWin = ChessBoard.fromFen("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1")
+        val kpProbe = com.example.chess.engine.EndgameTablebase.probe(kpvkWin)
+        assertTrue(kpProbe.isSupported)
+        assertEquals(com.example.chess.engine.TablebaseWdl.WIN, kpProbe.wdl)
+    }
 }
+

@@ -61,6 +61,9 @@ class MainViewModel(
     val fischerMatches: StateFlow<List<MatchHistoryEntity>> = repository.fischerMatchesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val favouriteMatches: StateFlow<List<MatchHistoryEntity>> = repository.favouriteMatchesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val ratingSnapshots: StateFlow<List<RatingSnapshotEntity>> = repository.ratingSnapshotsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -194,6 +197,128 @@ class MainViewModel(
         }
     }
 
+    fun setShowCoordinates(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(showCoordinates = enabled) }
+        }
+    }
+
+    fun setShowNotationBar(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(showNotationBar = enabled) }
+        }
+    }
+
+    fun setUseCoordinateNotation(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings {
+                it.copy(
+                    useCoordinateNotation = enabled,
+                    notationDisplayMode = if (enabled) "COORD" else "SAN"
+                )
+            }
+        }
+    }
+
+    fun setNotationDisplayMode(mode: String) {
+        val clean = when (mode.uppercase()) {
+            "COORD", "UCI", "SAN" -> mode.uppercase()
+            else -> "SAN"
+        }
+        viewModelScope.launch {
+            settingsStore.updateSettings {
+                it.copy(
+                    notationDisplayMode = clean,
+                    useCoordinateNotation = clean != "SAN"
+                )
+            }
+        }
+    }
+
+    fun setPreferredColor(color: String) {
+        val clean = when (color.uppercase()) {
+            "WHITE", "BLACK", "RANDOM" -> color.uppercase()
+            else -> "WHITE"
+        }
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(preferredColor = clean) }
+        }
+    }
+
+    fun setDefaultAiSkill(skill: Int, elo: Int) {
+        viewModelScope.launch {
+            settingsStore.updateSettings {
+                it.copy(
+                    defaultAiSkill = skill.coerceIn(1, 8),
+                    defaultOpponentElo = elo.coerceIn(650, 2400)
+                )
+            }
+        }
+    }
+
+    fun setDefaultVariant(variant: GameVariant) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(defaultVariant = variant) }
+        }
+    }
+
+    fun setHighlightLegalMoves(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(highlightLegalMoves = enabled) }
+        }
+    }
+
+    fun setShowLastMoveHighlight(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(showLastMoveHighlight = enabled) }
+        }
+    }
+
+    fun setConfirmMoveBeforeSending(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(confirmMoveBeforeSending = enabled) }
+        }
+    }
+
+    fun setAutoPromoteQueen(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(autoPromoteQueen = enabled) }
+        }
+    }
+
+    fun resetAllGameSettings() {
+        viewModelScope.launch {
+            settingsStore.updateSettings { cur ->
+                cur.copy(
+                    preferredColor = "WHITE",
+                    defaultAiSkill = 4,
+                    defaultOpponentElo = 1400,
+                    defaultVariant = GameVariant.STANDARD,
+                    useCustomTimeDefault = false,
+                    selectedTimeControlLabel = "10+0",
+                    customMinutes = 10,
+                    customSeconds = 0,
+                    customIncrementSec = 5,
+                    showCoordinates = true,
+                    showNotationBar = false,
+                    useCoordinateNotation = false,
+                    notationDisplayMode = "SAN",
+                    highlightLegalMoves = true,
+                    showLastMoveHighlight = true,
+                    autoPromoteQueen = false,
+                    confirmMoveBeforeSending = false,
+                    coachDavidDefault = false,
+                    coachVoiceEnabled = true,
+                    soundEnabled = true,
+                    soundPack = SoundPack.CLASSIC_WOOD,
+                    soundVolume = 0.85f,
+                    vibrationEnabled = true,
+                    backgroundNotificationsEnabled = true
+                )
+            }
+        }
+    }
+
     fun recordEndgameCompletion(drillId: String, stars: Int, movesUsed: Int) {
         viewModelScope.launch {
             settingsStore.updateSettings { current ->
@@ -235,6 +360,24 @@ class MainViewModel(
                 current.copy(
                     bestDailyStreakRun = maxOf(current.bestDailyStreakRun, runScore)
                 )
+            }
+        }
+    }
+
+    fun recordPuzzleRushScore(score: Int) {
+        if (score <= 0) return
+        viewModelScope.launch {
+            settingsStore.updateSettings { current ->
+                current.copy(bestPuzzleRushScore = maxOf(current.bestPuzzleRushScore, score))
+            }
+        }
+    }
+
+    fun recordPuzzleSurvivalScore(score: Int) {
+        if (score <= 0) return
+        viewModelScope.launch {
+            settingsStore.updateSettings { current ->
+                current.copy(bestPuzzleSurvivalScore = maxOf(current.bestPuzzleSurvivalScore, score))
             }
         }
     }
@@ -519,6 +662,10 @@ class MainViewModel(
 
     fun deleteMatch(matchId: Long) {
         viewModelScope.launch { repository.deleteMatch(matchId) }
+    }
+
+    fun toggleMatchFavourite(matchId: Long, isFavourite: Boolean) {
+        viewModelScope.launch { repository.setMatchFavourite(matchId, isFavourite) }
     }
 
     fun deleteAnnouncement(id: Long) {

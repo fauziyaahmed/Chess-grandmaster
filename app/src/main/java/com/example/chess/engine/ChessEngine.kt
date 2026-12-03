@@ -63,7 +63,8 @@ data class CandidateLineReview(
     val evalScoreText: String,
     val centipawnsWhite: Int,
     val mateIn: Int?,
-    val continuationSan: List<String>
+    val continuationSan: List<String>,
+    val humanGuidance: String = ""
 )
 
 data class FenPositionReview(
@@ -292,8 +293,18 @@ class ChessEngine {
                 if (board.sideToMove == PieceColor.WHITE) ev.centipawnsWhite else -ev.centipawnsWhite
             }.take(topN)
 
-            for ((mv, ev) in sortedByMover) {
+            for ((rankIdx, pair) in sortedByMover.withIndex()) {
+                val (mv, ev) = pair
                 val san = board.toSan(mv, legal)
+                val after = board.makeMoveUnchecked(mv)
+                val explanation = HumanMoveExplainer.explainCandidateMove(
+                    boardBefore = board,
+                    move = mv,
+                    boardAfter = after,
+                    rankIndex = rankIdx,
+                    evalAfter = ev,
+                    isCheckBefore = inCheck
+                )
                 val scoreText = ev.formattedScore()
                 candidates.add(
                     CandidateLineReview(
@@ -302,7 +313,8 @@ class ChessEngine {
                         evalScoreText = scoreText,
                         centipawnsWhite = ev.centipawnsWhite,
                         mateIn = ev.mateIn,
-                        continuationSan = listOf(san) + ev.pvSan.take(3)
+                        continuationSan = listOf(san) + ev.pvSan.take(3),
+                        humanGuidance = "${explanation.roleLabel}: ${explanation.reason}"
                     )
                 )
             }
@@ -333,9 +345,12 @@ class ChessEngine {
             else -> "Balanced Position (${mainEval.formattedScore()})"
         }
 
-        val bestNote = mainEval.bestMoveSan.takeIf { it.isNotBlank() }?.let { "Best move for $sideLabel: $it." }
-            ?: "Game over position."
-        val tacticalSummary = "$bestNote ${legal.size} legal moves · $matText · $kingSafety."
+        val bestGuide = candidates.firstOrNull()?.humanGuidance
+        val bestNote = mainEval.bestMoveSan.takeIf { it.isNotBlank() }?.let { san ->
+            if (!bestGuide.isNullOrBlank()) "$sideLabel should look at $san — $bestGuide"
+            else "Best move for $sideLabel is $san."
+        } ?: "This position is already over."
+        val tacticalSummary = "$bestNote ($matText · $kingSafety)"
 
         return FenPositionReview(
             normalizedFen = board.toFen(),

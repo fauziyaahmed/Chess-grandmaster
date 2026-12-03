@@ -69,11 +69,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.chess.engine.MoveClassification
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.ChessBoardView
+import com.example.ui.components.ChessNotationSection
+import com.example.ui.components.EndgameTablebaseCard
 import com.example.ui.components.EvaluationBar
 import com.example.ui.components.FenImportDialog
 import com.example.ui.components.FenPositionReviewCard
 import com.example.ui.components.LogicalEvalFlowGraph
 import com.example.ui.components.OpeningExplorerCard
+import com.example.ui.components.formatCoordinateUci
 import com.example.ui.theme.BestGreen
 import com.example.ui.theme.BlunderRed
 import com.example.ui.theme.BrilliantCyan
@@ -90,12 +93,19 @@ import com.example.ui.viewmodel.AnalysisViewModel
 fun AnalyzeScreen(
     analysisViewModel: AnalysisViewModel,
     settings: UserSettings,
-    onPlayFromFen: (String) -> Unit = {}
+    onPlayFromFen: (String) -> Unit = {},
+    onOpenBoardEditor: (initialFen: String, initialPgn: String) -> Unit = { _, _ -> },
+    onToggleNotationBar: (Boolean) -> Unit = {},
+    onToggleShowCoordinates: (Boolean) -> Unit = {},
+    onToggleCoordinateFormat: (Boolean) -> Unit = {},
+    onSelectNotationDisplayMode: ((String) -> Unit)? = null
 ) {
     val state by analysisViewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var showFenDialog by remember { mutableStateOf(false) }
+    var showPgnDialog by remember { mutableStateOf(false) }
+    var pgnDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(
         settings.soundEnabled,
@@ -298,30 +308,69 @@ fun AnalyzeScreen(
             }
         }
 
+        // Notation Options & Typed Move Input
+        item {
+            ChessNotationSection(
+                showNotationBar = settings.showNotationBar,
+                showCoordinates = settings.showCoordinates,
+                useCoordinateNotation = settings.useCoordinateNotation,
+                onToggleNotationBar = onToggleNotationBar,
+                onToggleShowCoordinates = onToggleShowCoordinates,
+                onToggleCoordinateNotation = onToggleCoordinateFormat,
+                onSubmitNotationMove = analysisViewModel::submitNotationMove,
+                isMoveInputEnabled = true,
+                notationDisplayMode = settings.notationDisplayMode,
+                onSelectNotationDisplayMode = onSelectNotationDisplayMode
+            )
+        }
+
         // Engine Full Review Action & Tools
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = analysisViewModel::runFullGameAnalysis,
-                    enabled = state.sanMoves.isNotEmpty() && state.fullAnalysisProgress == null,
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
-                    modifier = Modifier.weight(1f).testTag("run_full_analysis_btn")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Game Review")
+                    Button(
+                        onClick = analysisViewModel::runFullGameAnalysis,
+                        enabled = state.sanMoves.isNotEmpty() && state.fullAnalysisProgress == null,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                        modifier = Modifier.weight(1f).testTag("run_full_analysis_btn")
+                    ) {
+                        Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Game Review")
+                    }
+                    FilledTonalButton(
+                        onClick = { showFenDialog = true },
+                        modifier = Modifier.testTag("analyze_import_fen_btn")
+                    ) {
+                        Text("Import FEN")
+                    }
+                    FilledTonalButton(onClick = analysisViewModel::resetStandardBoard) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Reset Board", modifier = Modifier.size(16.dp))
+                    }
                 }
-                FilledTonalButton(
-                    onClick = { showFenDialog = true },
-                    modifier = Modifier.testTag("analyze_import_fen_btn")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Import FEN")
-                }
-                FilledTonalButton(onClick = analysisViewModel::resetStandardBoard) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Reset Board", modifier = Modifier.size(16.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            pgnDraft = state.loadedPgn
+                            analysisViewModel.clearPgnError()
+                            showPgnDialog = true
+                        },
+                        modifier = Modifier.weight(1f).testTag("analyze_import_pgn_btn")
+                    ) {
+                        Text("Import PGN")
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenBoardEditor(currentBoard.toFen(), state.loadedPgn) },
+                        modifier = Modifier.weight(1f).testTag("analyze_open_board_editor_btn")
+                    ) {
+                        Text("Board & PGN Editor")
+                    }
                 }
             }
 
@@ -341,6 +390,17 @@ fun AnalyzeScreen(
                 onPlayCandidateMove = analysisViewModel::playExplorerMove,
                 onPlayVsAiFromPosition = { onPlayFromFen(currentBoard.toFen()) }
             )
+        }
+
+        // Offline Endgame Tablebase Probe
+        if (state.tablebaseResult != null || state.isProbingTablebase) {
+            item {
+                EndgameTablebaseCard(
+                    result = state.tablebaseResult,
+                    isProbing = state.isProbingTablebase,
+                    onMoveClick = analysisViewModel::playTablebaseMove
+                )
+            }
         }
 
         // Move Comparison & Match-Winning Flow Graph (Directly Above Accuracy Report)
@@ -479,13 +539,20 @@ fun AnalyzeScreen(
                                 val prefix = if (idx % 2 == 0) "${idx / 2 + 1}." else ""
                                 val cls = state.fullAnalysis?.analyzedMoves?.getOrNull(idx)?.classification
                                 val badge = cls?.symbol?.takeIf { it.isNotEmpty() && cls != MoveClassification.GOOD } ?: ""
+                                val moveText = when (settings.notationDisplayMode.uppercase()) {
+                                    "UCI" -> state.uciMoves.getOrNull(idx) ?: san
+                                    "COORD" -> state.uciMoves.getOrNull(idx)?.let(::formatCoordinateUci) ?: san
+                                    else -> if (settings.useCoordinateNotation) {
+                                        state.uciMoves.getOrNull(idx)?.let(::formatCoordinateUci) ?: san
+                                    } else san
+                                }
                                 Surface(
                                     color = if (isCurrent) EmeraldPrimary else MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(6.dp),
                                     modifier = Modifier.clickable { analysisViewModel.goToPly(ply) }
                                 ) {
                                     Text(
-                                        text = "$prefix$san$badge",
+                                        text = "$prefix$moveText$badge",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (isCurrent) Color.White else MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -508,6 +575,61 @@ fun AnalyzeScreen(
                 if (analysisViewModel.importAndReviewFen(fen)) {
                     showFenDialog = false
                 }
+            },
+            onPlayFromFen = { fen ->
+                showFenDialog = false
+                onPlayFromFen(fen)
+            }
+        )
+    }
+
+    if (showPgnDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                analysisViewModel.clearPgnError()
+                showPgnDialog = false
+            },
+            title = { Text("Import PGN or Move List") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pgnDraft,
+                        onValueChange = {
+                            pgnDraft = it
+                            analysisViewModel.clearPgnError()
+                        },
+                        label = { Text("Paste PGN, SAN, or UCI moves") },
+                        maxLines = 6,
+                        isError = state.pgnError != null,
+                        modifier = Modifier.fillMaxWidth().testTag("analyze_pgn_dialog_input")
+                    )
+                    state.pgnError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFEF4444)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (analysisViewModel.importPgn(pgnDraft)) {
+                            showPgnDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                    modifier = Modifier.testTag("analyze_pgn_dialog_confirm_btn")
+                ) {
+                    Text("Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    analysisViewModel.clearPgnError()
+                    showPgnDialog = false
+                }) { Text("Cancel") }
             }
         )
     }

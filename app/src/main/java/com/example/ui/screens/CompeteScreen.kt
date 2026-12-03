@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Report
@@ -192,7 +194,7 @@ private fun TournamentsTab(
     var showCreateDialog by remember { mutableStateOf(false) }
 
     val selectedTournament = tournaments.firstOrNull { it.id == selectedTournamentId } ?: tournaments.firstOrNull()
-    var detailSubTab by remember(selectedTournament?.id) { mutableIntStateOf(0) } // 0 = Live Tables, 1 = Schedule, 2 = Standings
+    var detailSubTab by remember(selectedTournament?.id) { mutableIntStateOf(0) } // 0 = Live Tables, 1 = Schedule, 2 = Leaderboard, 3 = History
     val selectedParticipants by if (selectedTournament != null) {
         mainViewModel.observeTournamentParticipants(selectedTournament.id).collectAsStateWithLifecycle(emptyList())
     } else {
@@ -351,11 +353,68 @@ private fun TournamentsTab(
                 profile = profile,
                 participants = selectedParticipants,
                 matches = selectedMatches,
+                allTournaments = tournaments,
                 detailSubTab = detailSubTab,
                 onSelectSubTab = { detailSubTab = it },
+                onSelectTournament = { tId -> selectedTournamentId = tId },
                 mainViewModel = mainViewModel,
                 onPlayRound = onPlayTournamentMatch
             )
+        }
+
+        val completedTournaments = tournaments.filter { it.status == "COMPLETED" }
+        if (completedTournaments.isNotEmpty()) {
+            item(key = "completed_tournaments_archive_hdr") {
+                Surface(
+                    color = ChampionshipGold.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("completed_tournaments_section")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.History, contentDescription = null, tint = ChampionshipGold)
+                        Text(
+                            "Tournament History Archive (${completedTournaments.size} Completed)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ChampionshipGold
+                        )
+                    }
+                }
+            }
+            items(completedTournaments, key = { "completed_arch_${it.id}" }) { ct ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        selectedTournamentId = ct.id
+                        detailSubTab = 3
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ct.title, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${ct.systemType} · ${ct.maxRounds} Rounds · ${ct.playerCount} Players · ${ct.prizeText}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(onClick = {
+                            selectedTournamentId = ct.id
+                            detailSubTab = 3
+                        }) {
+                            Text("View")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -423,8 +482,10 @@ private fun LazyListScope.tournamentDetailItems(
     profile: PlayerProfileEntity,
     participants: List<TournamentParticipantEntity>,
     matches: List<TournamentMatchEntity>,
+    allTournaments: List<TournamentEntity>,
     detailSubTab: Int,
     onSelectSubTab: (Int) -> Unit,
+    onSelectTournament: (Long) -> Unit,
     mainViewModel: MainViewModel,
     onPlayRound: (GameSetupConfig) -> Unit
 ) {
@@ -479,26 +540,40 @@ private fun LazyListScope.tournamentDetailItems(
                     }
                 }
 
-                // Detail Sub-tabs: Live Tables | Schedule | Standings
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = detailSubTab == 0,
-                        onClick = { onSelectSubTab(0) },
-                        label = { Text("Tables (${currentRoundMatches.size})") },
-                        modifier = Modifier.testTag("tournament_subtab_tables")
-                    )
-                    FilterChip(
-                        selected = detailSubTab == 1,
-                        onClick = { onSelectSubTab(1) },
-                        label = { Text("Schedule (${tournament.maxRounds} Rds)") },
-                        modifier = Modifier.testTag("tournament_subtab_schedule")
-                    )
-                    FilterChip(
-                        selected = detailSubTab == 2,
-                        onClick = { onSelectSubTab(2) },
-                        label = { Text("Standings") },
-                        modifier = Modifier.testTag("tournament_subtab_standings")
-                    )
+                // Detail Sub-tabs: Live Tables | Schedule | Leaderboard | History
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = detailSubTab == 0,
+                            onClick = { onSelectSubTab(0) },
+                            label = { Text("Tables (${currentRoundMatches.size})") },
+                            modifier = Modifier.testTag("tournament_subtab_tables")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = detailSubTab == 1,
+                            onClick = { onSelectSubTab(1) },
+                            label = { Text("Schedule (${tournament.maxRounds} Rds)") },
+                            modifier = Modifier.testTag("tournament_subtab_schedule")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = detailSubTab == 2,
+                            onClick = { onSelectSubTab(2) },
+                            label = { Text("Leaderboard") },
+                            modifier = Modifier.testTag("tournament_subtab_leaderboard")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = detailSubTab == 3,
+                            onClick = { onSelectSubTab(3) },
+                            label = { Text("History") },
+                            modifier = Modifier.testTag("tournament_subtab_history")
+                        )
+                    }
                 }
             }
         }
@@ -506,38 +581,65 @@ private fun LazyListScope.tournamentDetailItems(
 
     when (detailSubTab) {
         0 -> {
-            if (tournament.status == "ACTIVE" && canOrganizeHere && hasAnyPendingTables) {
-                item(key = "t_org_banner_${tournament.id}") {
+            if (tournament.status == "ACTIVE") {
+                item(key = "t_autopair_banner_${tournament.id}") {
                     Surface(
                         color = ElectricBlue.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().testTag("tournament_tables_section")
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Simultaneous Organizer & Player Hub",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = ElectricBlue
-                                )
-                                Text(
-                                    "Play your active boards below and resolve/advance any other table anytime.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            FilledTonalButton(
-                                onClick = { mainViewModel.resolveAllPendingTablesAndAdvance(tournament.id) },
-                                modifier = Modifier.testTag("org_advance_round_btn")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.FastForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Next Rd")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (canOrganizeHere) "Simultaneous Organizer & Auto-Pairing" else "Automatic Swiss / Bracket Pairing",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = ElectricBlue
+                                    )
+                                    Text(
+                                        text = if (tournament.currentRound >= tournament.maxRounds) {
+                                            "Final round active — finish or adjudicate tables to crown the champion."
+                                        } else {
+                                            "Colors & byes balance automatically when advancing to Round ${tournament.currentRound + 1}."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { mainViewModel.resolveAllPendingTablesAndAdvance(tournament.id) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                                    modifier = Modifier.weight(1f).testTag("tournament_auto_pair_btn")
+                                ) {
+                                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (tournament.currentRound >= tournament.maxRounds) "Finish & Crown Winner"
+                                        else "Auto-Pair & Advance Round"
+                                    )
+                                }
+                                if (canOrganizeHere && hasAnyPendingTables) {
+                                    FilledTonalButton(
+                                        onClick = { mainViewModel.resolveAllPendingTablesAndAdvance(tournament.id) },
+                                        modifier = Modifier.testTag("org_advance_round_btn")
+                                    ) {
+                                        Icon(Icons.Filled.FastForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Next Rd")
+                                    }
+                                }
                             }
                         }
                     }
@@ -746,27 +848,39 @@ private fun LazyListScope.tournamentDetailItems(
             }
         }
 
-        else -> {
+        2 -> {
+            val rankedParticipants = participants.sortedWith(
+                compareByDescending<TournamentParticipantEntity> { it.pointsTimesTwo }
+                    .thenByDescending { it.wins }
+                    .thenByDescending { it.buchholzTimesTwo }
+                    .thenByDescending { it.rating }
+            )
             item(key = "t_standings_hdr_${tournament.id}") {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().testTag("tournament_standings_section")
                 ) {
-                    Text(
-                        "Live Tournament Standings",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (tournament.status == "COMPLETED") "Final Tournament Leaderboard" else "Live Tournament Leaderboard",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
                 }
             }
-            itemsIndexed(participants, key = { _, p -> "t_part_${p.id}" }) { idx, p ->
+            itemsIndexed(rankedParticipants, key = { _, p -> "t_part_${p.id}" }) { idx, p ->
                 val ptsStr = if (p.pointsTimesTwo % 2 == 0) "${p.pointsTimesTwo / 2}" else "${p.pointsTimesTwo / 2}.5"
                 val bhStr = if (p.buchholzTimesTwo % 2 == 0) "${p.buchholzTimesTwo / 2}" else "${p.buchholzTimesTwo / 2}.5"
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = if (idx == 0) ChampionshipGold.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("leaderboard_row_$idx")
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -774,24 +888,139 @@ private fun LazyListScope.tournamentDetailItems(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Text("${idx + 1}.", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(24.dp))
                             Text(
-                                "${CountryFlag.emoji(p.countryCode)} ${p.playerName}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
+                                text = "#${idx + 1}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (idx < 3) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(30.dp)
                             )
-                            if (p.isHuman) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("(You)", style = MaterialTheme.typography.labelSmall, color = EmeraldPrimary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${CountryFlag.emoji(p.countryCode)} ${p.playerName}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (p.isHuman) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("(You)", style = MaterialTheme.typography.labelSmall, color = EmeraldPrimary)
+                                    }
+                                }
+                                Text(
+                                    text = "Elo ${p.rating} · ${p.wins}W-${p.draws}D-${p.losses}L",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                         Text(
-                            text = "${p.wins}W-${p.draws}D-${p.losses}L · $ptsStr pts · BH $bhStr",
+                            text = "$ptsStr pts · BH $bhStr",
                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = ChampionshipGold
                         )
+                    }
+                }
+            }
+        }
+
+        else -> {
+            val completedRounds = matches
+                .filter { it.result != "PENDING" }
+                .groupBy { it.roundNumber }
+                .toSortedMap(compareByDescending { it })
+
+            item(key = "t_hist_hdr_${tournament.id}") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("tournament_history_section")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.History, contentDescription = null, tint = ChampionshipGold, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text("Round-by-Round Match History", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "${matches.count { it.result != "PENDING" }} finished boards in ${tournament.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (completedRounds.isEmpty()) {
+                item(key = "t_hist_empty_${tournament.id}") {
+                    Text(
+                        "Complete or adjudicate round boards to build tournament history.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                completedRounds.forEach { (roundNum, roundMatches) ->
+                    item(key = "t_hist_rd_${tournament.id}_$roundNum") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Round $roundNum Results",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldPrimary
+                                )
+                                roundMatches.forEach { m ->
+                                    val scoreLabel = when (m.result) {
+                                        "WHITE_WIN" -> "1-0"
+                                        "BLACK_WIN" -> "0-1"
+                                        "DRAW" -> "½-½"
+                                        else -> m.result
+                                    }
+                                    val vsLabel = if (m.blackPlayer == "BYE") {
+                                        "${m.whitePlayer} received BYE (1-0)"
+                                    } else {
+                                        "T${m.tableNumber}: ${m.whitePlayer} vs ${m.blackPlayer} · $scoreLabel"
+                                    }
+                                    Text(
+                                        text = vsLabel,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val otherFinished = allTournaments.filter { it.status == "COMPLETED" && it.id != tournament.id }
+            if (otherFinished.isNotEmpty()) {
+                item(key = "t_hist_other_${tournament.id}") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Past Completed Events", style = MaterialTheme.typography.labelLarge, color = ChampionshipGold)
+                        otherFinished.forEach { past ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().clickable { onSelectTournament(past.id) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${past.title} (${past.maxRounds} Rds)", style = MaterialTheme.typography.bodyMedium)
+                                    Text("Inspect", style = MaterialTheme.typography.labelMedium, color = ElectricBlue)
+                                }
+                            }
+                        }
                     }
                 }
             }

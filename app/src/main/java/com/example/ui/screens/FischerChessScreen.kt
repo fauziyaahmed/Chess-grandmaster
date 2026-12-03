@@ -64,6 +64,7 @@ import com.example.data.local.MatchHistoryEntity
 import com.example.data.local.PlayerProfileEntity
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.ChessBoardView
+import com.example.ui.components.ChessNotationSection
 import com.example.ui.components.CoachDavidOptionToggle
 import com.example.ui.components.CountryFlag
 import com.example.ui.components.TimeControlPickerSection
@@ -86,7 +87,10 @@ fun FischerChessScreen(
     onOpenMatchAnalysis: (Long) -> Unit,
     onOpenBluetoothLobby: () -> Unit = {},
     onSaveTimeControlPreference: (Boolean, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
-    onSetCoachDavidDefault: (Boolean) -> Unit = {}
+    onSetCoachDavidDefault: (Boolean) -> Unit = {},
+    onToggleNotationBar: (Boolean) -> Unit = {},
+    onToggleShowCoordinates: (Boolean) -> Unit = {},
+    onToggleCoordinateFormat: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var positionNumber by remember { mutableIntStateOf(Chess960.randomPositionNumber()) }
@@ -312,6 +316,16 @@ fun FischerChessScreen(
                             coachDavidEnabled = checked
                             onSetCoachDavidDefault(checked)
                         }
+                    )
+
+                    ChessNotationSection(
+                        showNotationBar = settings.showNotationBar,
+                        showCoordinates = settings.showCoordinates,
+                        useCoordinateNotation = settings.useCoordinateNotation,
+                        onToggleNotationBar = onToggleNotationBar,
+                        onToggleShowCoordinates = onToggleShowCoordinates,
+                        onToggleCoordinateNotation = onToggleCoordinateFormat,
+                        onSubmitNotationMove = null
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

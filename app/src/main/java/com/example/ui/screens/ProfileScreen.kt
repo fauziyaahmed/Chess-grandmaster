@@ -36,8 +36,10 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -79,6 +81,7 @@ import com.example.chess.engine.LogicalAnalytics
 import com.example.chess.engine.Piece
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PieceType
+import com.example.chess.engine.TimeControl
 import com.example.data.AchievementItem
 import com.example.data.RatingCalculator
 import com.example.data.SoundEffect
@@ -90,10 +93,12 @@ import com.example.data.local.RatingSnapshotEntity
 import com.example.data.preferences.AccountMode
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.ChessPieceIcon
+import com.example.ui.components.CoachDavidOptionToggle
 import com.example.ui.components.CountryFlag
 import com.example.ui.components.LogicalColorOutcomeCard
 import com.example.ui.components.LogicalRatingProgressionCard
 import com.example.ui.components.LogicalSkillRadarCard
+import com.example.ui.components.TimeControlPickerSection
 import com.example.ui.theme.AppThemeOption
 import com.example.ui.theme.ArenaBackgroundPreset
 import com.example.ui.theme.BoardPatternStyle
@@ -134,30 +139,33 @@ fun ProfileScreen(
             Tab(selected = tab == 2, onClick = { mainViewModel.openProfileTab(2) }, text = { Text("Settings") })
         }
 
-        when (tab) {
-            0 -> DashboardTab(
-                profile = profile,
-                settings = settings,
-                matches = matches,
-                puzzleAttempts = puzzleAttempts,
-                ratingSnapshots = ratingSnapshots,
-                achievements = achievements,
-                onEditProfile = { showEditProfile = true },
-                onSwitchAccount = { mainViewModel.reopenAccountChoice() }
-            )
-            1 -> MatchHistoryTab(
-                matches = matches,
-                onOpenMatchAnalysis = onOpenMatchAnalysis,
-                onResumeMatch = onResumeMatch,
-                onDeleteMatch = onDeleteMatch
-            )
-            else -> SettingsTab(
-                mainViewModel = mainViewModel,
-                profile = profile,
-                settings = settings,
-                onOpenThemeStudio = onOpenThemeStudio,
-                onPreviewSound = onPreviewSound
-            )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (tab) {
+                0 -> DashboardTab(
+                    profile = profile,
+                    settings = settings,
+                    matches = matches,
+                    puzzleAttempts = puzzleAttempts,
+                    ratingSnapshots = ratingSnapshots,
+                    achievements = achievements,
+                    onEditProfile = { showEditProfile = true },
+                    onSwitchAccount = { mainViewModel.reopenAccountChoice() }
+                )
+                1 -> MatchHistoryTab(
+                    matches = matches,
+                    onOpenMatchAnalysis = onOpenMatchAnalysis,
+                    onResumeMatch = onResumeMatch,
+                    onDeleteMatch = onDeleteMatch,
+                    onToggleFavourite = { id, nextFav -> mainViewModel.toggleMatchFavourite(id, nextFav) }
+                )
+                else -> SettingsTab(
+                    mainViewModel = mainViewModel,
+                    profile = profile,
+                    settings = settings,
+                    onOpenThemeStudio = onOpenThemeStudio,
+                    onPreviewSound = onPreviewSound
+                )
+            }
         }
     }
 
@@ -454,7 +462,8 @@ private fun MatchHistoryTab(
     matches: List<MatchHistoryEntity>,
     onOpenMatchAnalysis: (Long) -> Unit,
     onResumeMatch: (MatchHistoryEntity) -> Unit,
-    onDeleteMatch: (Long) -> Unit
+    onDeleteMatch: (Long) -> Unit,
+    onToggleFavourite: (Long, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -470,6 +479,7 @@ private fun MatchHistoryTab(
                 m.blackName.contains(query, ignoreCase = true) ||
                 m.openingName.contains(query, ignoreCase = true)
             val matchesFilter = when (filter) {
+                "FAVOURITES" -> m.isFavourite
                 "STANDARD" -> m.variant == GameVariant.STANDARD.name
                 "FISCHER960" -> m.variant == GameVariant.FISCHER960.name
                 "WINS" -> (m.playerSide == "WHITE" && m.result == "WHITE_WIN") || (m.playerSide == "BLACK" && m.result == "BLACK_WIN")
@@ -512,9 +522,22 @@ private fun MatchHistoryTab(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("ALL" to "All", "STANDARD" to "Standard", "FISCHER960" to "Chess960", "WINS" to "Wins").forEach { (k, lbl) ->
-                    FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(lbl) })
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(
+                    listOf(
+                        "ALL" to "All",
+                        "FAVOURITES" to "Favourites ★",
+                        "STANDARD" to "Standard",
+                        "FISCHER960" to "Chess960",
+                        "WINS" to "Wins"
+                    )
+                ) { (k, lbl) ->
+                    FilterChip(
+                        selected = filter == k,
+                        onClick = { filter = k },
+                        label = { Text(lbl) },
+                        modifier = Modifier.testTag("history_filter_${k.lowercase()}")
+                    )
                 }
             }
         }
@@ -548,7 +571,7 @@ private fun MatchHistoryTab(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = when (m.result) {
                                 "WHITE_WIN" -> "1-0"
@@ -560,6 +583,16 @@ private fun MatchHistoryTab(
                             style = MaterialTheme.typography.labelLarge,
                             color = if (m.result == "IN_PROGRESS") EmeraldPrimary else ChampionshipGold
                         )
+                        IconButton(
+                            onClick = { onToggleFavourite(m.id, !m.isFavourite) },
+                            modifier = Modifier.testTag("match_favourite_toggle_${m.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (m.isFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = if (m.isFavourite) "Remove Favourite" else "Add to Favourites",
+                                tint = if (m.isFavourite) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IconButton(
                             onClick = { matchPendingDelete = m },
                             modifier = Modifier.testTag("delete_match_btn_${m.id}")
@@ -586,7 +619,8 @@ private fun MatchHistoryTab(
         }
     }
 
-    selectedMatch?.let { m ->
+    selectedMatch?.let { sel ->
+        val m = matches.firstOrNull { it.id == sel.id } ?: sel
         val canResume = m.result == "IN_PROGRESS" && m.movesSanCsv.isNotBlank()
         AlertDialog(
             onDismissRequest = { selectedMatch = null },
@@ -634,6 +668,16 @@ private fun MatchHistoryTab(
             },
             dismissButton = {
                 Row {
+                    IconButton(
+                        onClick = { onToggleFavourite(m.id, !m.isFavourite) },
+                        modifier = Modifier.testTag("dialog_favourite_match_btn_${m.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (m.isFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = "Toggle Favourite",
+                            tint = if (m.isFavourite) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = { clipboard.setText(AnnotatedString(m.pgnText)) }) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = "Copy PGN")
                     }
@@ -764,6 +808,195 @@ private fun SettingsTab(
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = ChampionshipGold
                     )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                modifier = Modifier.testTag("settings_game_options_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Game & Board Settings", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = "Configure your default clock, AI strength, side color, notation format, and gameplay assists.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text("Preferred Starting Color", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("WHITE" to "White", "RANDOM" to "Random", "BLACK" to "Black").forEach { (key, label) ->
+                            FilterChip(
+                                selected = settings.preferredColor.equals(key, ignoreCase = true),
+                                onClick = { mainViewModel.setPreferredColor(key) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("settings_color_$key")
+                            )
+                        }
+                    }
+
+                    Text("Default Chess Variant", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GameVariant.entries.forEach { variant ->
+                            FilterChip(
+                                selected = settings.defaultVariant == variant,
+                                onClick = { mainViewModel.setDefaultVariant(variant) },
+                                label = { Text(variant.displayName) },
+                                modifier = Modifier.testTag("settings_variant_${variant.name}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Default Opponent Elo: ${settings.defaultOpponentElo}", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "AI Skill Lv.${settings.defaultAiSkill}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val nextElo = (settings.defaultOpponentElo - 50).coerceIn(650, 2400)
+                                    mainViewModel.setDefaultAiSkill(RatingCalculator.skillLevelForElo(nextElo), nextElo)
+                                },
+                                modifier = Modifier.testTag("settings_opp_elo_minus_btn")
+                            ) { Text("-50") }
+                            Button(
+                                onClick = {
+                                    val nextElo = (settings.defaultOpponentElo + 50).coerceIn(650, 2400)
+                                    mainViewModel.setDefaultAiSkill(RatingCalculator.skillLevelForElo(nextElo), nextElo)
+                                },
+                                modifier = Modifier.testTag("settings_opp_elo_plus_btn")
+                            ) { Text("+50 Elo") }
+                        }
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_skill_row")
+                    ) {
+                        items((1..8).toList()) { lvl ->
+                            val tierElo = RatingCalculator.eloForSkillLevel(lvl)
+                            FilterChip(
+                                selected = settings.defaultAiSkill == lvl,
+                                onClick = { mainViewModel.setDefaultAiSkill(lvl, tierElo) },
+                                label = { Text("Lv.$lvl ($tierElo)") },
+                                modifier = Modifier.testTag("settings_skill_chip_$lvl")
+                            )
+                        }
+                    }
+
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                modifier = Modifier.testTag("settings_time_control_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TimeControlPickerSection(
+                        selectedPreset = TimeControl.fromLabel(settings.selectedTimeControlLabel),
+                        useCustomTime = settings.useCustomTimeDefault,
+                        customMinutes = settings.customMinutes,
+                        customSeconds = settings.customSeconds,
+                        customIncrementSec = settings.customIncrementSec,
+                        onSelectPreset = { tc ->
+                            mainViewModel.saveTimeControlPreference(false, tc.label, settings.customMinutes, settings.customSeconds, settings.customIncrementSec)
+                        },
+                        onSelectCustomMode = {
+                            mainViewModel.saveTimeControlPreference(true, settings.selectedTimeControlLabel, settings.customMinutes, settings.customSeconds, settings.customIncrementSec)
+                        },
+                        onCustomChanged = { m, s, inc ->
+                            mainViewModel.saveTimeControlPreference(true, settings.selectedTimeControlLabel, m, s, inc)
+                        }
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                modifier = Modifier.testTag("settings_board_notation_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Board, Notation & Assists", style = MaterialTheme.typography.titleLarge)
+
+                    Text("Move Notation Format", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("SAN" to "SAN (Nf3)", "COORD" to "Coord (g1-f3)", "UCI" to "UCI (g1f3)").forEach { (mode, lbl) ->
+                            FilterChip(
+                                selected = settings.notationDisplayMode.equals(mode, ignoreCase = true),
+                                onClick = { mainViewModel.setNotationDisplayMode(mode) },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("settings_notation_$mode")
+                            )
+                        }
+                    }
+
+                    SettingSwitchRow(
+                        label = "Show Typed Move Notation Bar",
+                        checked = settings.showNotationBar,
+                        switchModifier = Modifier.testTag("settings_notation_bar_switch")
+                    ) { mainViewModel.setShowNotationBar(it) }
+
+                    SettingSwitchRow(
+                        label = "Show Board Coordinates (a–h / 1–8)",
+                        checked = settings.showCoordinates,
+                        switchModifier = Modifier.testTag("settings_coordinates_switch")
+                    ) { mainViewModel.setShowCoordinates(it) }
+
+                    SettingSwitchRow(
+                        label = "Highlight Legal Moves",
+                        checked = settings.highlightLegalMoves,
+                        switchModifier = Modifier.testTag("settings_legal_moves_switch")
+                    ) { mainViewModel.setHighlightLegalMoves(it) }
+
+                    SettingSwitchRow(
+                        label = "Highlight Last Move",
+                        checked = settings.showLastMoveHighlight,
+                        switchModifier = Modifier.testTag("settings_last_move_switch")
+                    ) { mainViewModel.setShowLastMoveHighlight(it) }
+
+                    SettingSwitchRow(
+                        label = "Confirm Move Before Sending",
+                        checked = settings.confirmMoveBeforeSending,
+                        switchModifier = Modifier.testTag("settings_confirm_move_switch")
+                    ) { mainViewModel.setConfirmMoveBeforeSending(it) }
+
+                    SettingSwitchRow(
+                        label = "Auto-Promote to Queen",
+                        checked = settings.autoPromoteQueen,
+                        switchModifier = Modifier.testTag("settings_auto_promote_switch")
+                    ) { mainViewModel.setAutoPromoteQueen(it) }
+
+                    CoachDavidOptionToggle(
+                        enabled = settings.coachDavidDefault,
+                        onToggle = { mainViewModel.setCoachDavidDefault(it) }
+                    )
+
+                    OutlinedButton(
+                        onClick = { mainViewModel.resetAllGameSettings() },
+                        modifier = Modifier.fillMaxWidth().testTag("settings_reset_all_btn")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reset All Game Settings")
+                    }
                 }
             }
         }

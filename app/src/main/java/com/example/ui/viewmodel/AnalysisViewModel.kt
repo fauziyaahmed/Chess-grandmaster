@@ -2,10 +2,13 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.chess.coach.VoiceMoveParser
 import com.example.chess.engine.AnalyzedMove
 import com.example.chess.engine.Chess960
 import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.ChessEngine
+import com.example.chess.engine.ChessPgnCodec
+import com.example.chess.engine.EndgameTablebase
 import com.example.chess.engine.EngineEvaluation
 import com.example.chess.engine.FenPositionReview
 import com.example.chess.engine.GameAnalysisSummary
@@ -14,6 +17,7 @@ import com.example.chess.engine.Move
 import com.example.chess.engine.OpeningBook
 import com.example.chess.engine.OpeningExplorer
 import com.example.chess.engine.OpeningExplorerPosition
+import com.example.chess.engine.TablebaseProbeResult
 import com.example.data.ChessSoundPlayer
 import com.example.data.SoundEffect
 import com.example.data.SoundPack
@@ -36,6 +40,7 @@ data class AnalysisUiState(
     val startFen: String = ChessBoard.STANDARD_FEN,
     val boards: List<ChessBoard> = listOf(ChessBoard.standard()),
     val sanMoves: List<String> = emptyList(),
+    val uciMoves: List<String> = emptyList(),
     val moveSquares: List<Pair<Int, Int>> = emptyList(),
     val currentPly: Int = 0,
     val flipped: Boolean = false,
@@ -53,7 +58,10 @@ data class AnalysisUiState(
     val explorerPosition: OpeningExplorerPosition? = null,
     val fenError: String? = null,
     val fenPositionReview: FenPositionReview? = null,
-    val isReviewingFen: Boolean = false
+    val isReviewingFen: Boolean = false,
+    val tablebaseResult: TablebaseProbeResult? = null,
+    val isProbingTablebase: Boolean = false,
+    val pgnError: String? = null
 )
 
 class AnalysisViewModel(
@@ -116,6 +124,36 @@ class AnalysisViewModel(
         _state.update { it.copy(fenError = null) }
     }
 
+    fun clearPgnError() {
+        _state.update { it.copy(pgnError = null) }
+    }
+
+    fun importPgn(rawPgn: String): Boolean {
+        val parsed = ChessPgnCodec.parsePgn(rawPgn)
+        if (parsed.errorMessage != null) {
+            _state.update { it.copy(pgnError = parsed.errorMessage) }
+            return false
+        }
+        val white = parsed.headers["White"]?.takeIf { it.isNotBlank() }
+        val black = parsed.headers["Black"]?.takeIf { it.isNotBlank() }
+        val event = parsed.headers["Event"]?.takeIf { it.isNotBlank() }
+        val title = when {
+            white != null && black != null -> "$white vs $black"
+            event != null -> event
+            else -> "Imported PGN"
+        }
+        loadGameSequence(
+            title = title,
+            startFen = parsed.startFen,
+            sanMoves = parsed.sanMoves,
+            variant = parsed.variant,
+            chess960Pos = parsed.chess960Pos,
+            pgn = rawPgn.trim()
+        )
+        _state.update { it.copy(pgnError = null) }
+        return true
+    }
+
     fun importAndReviewFen(
         rawFen: String,
         variant: GameVariant = GameVariant.STANDARD,
@@ -165,13 +203,13 @@ class AnalysisViewModel(
         )
     }
 
-    private fun loadGameSequence(
+    fun loadGameSequence(
         title: String,
         startFen: String,
         sanMoves: List<String>,
-        variant: GameVariant,
-        chess960Pos: Int,
-        pgn: String,
+        variant: GameVariant = GameVariant.STANDARD,
+        chess960Pos: Int = Chess960.STANDARD_POSITION_NUMBER,
+        pgn: String = "",
         perspectiveSide: com.example.chess.engine.PieceColor = com.example.chess.engine.PieceColor.WHITE
     ) {
         fullAnalysisJob?.cancel()
@@ -180,11 +218,13 @@ class AnalysisViewModel(
         val startBoard = ChessBoard.fromFen(startFen, variant, chess960Pos)
         val boards = mutableListOf(startBoard)
         val validSans = mutableListOf<String>()
+        val validUcis = mutableListOf<String>()
         val squares = mutableListOf<Pair<Int, Int>>()
         var cur = startBoard
         for (san in sanMoves) {
             val m = cur.parseSan(san) ?: break
             validSans.add(cur.toSan(m))
+            validUcis.add(m.toUci())
             squares.add(m.from to m.to)
             cur = cur.makeMove(m)
             boards.add(cur)
@@ -199,6 +239,7 @@ class AnalysisViewModel(
             startFen = startFen,
             boards = boards,
             sanMoves = validSans,
+            uciMoves = validUcis,
             moveSquares = squares,
             currentPly = boards.lastIndex,
             flipped = perspectiveSide == com.example.chess.engine.PieceColor.BLACK,
@@ -318,11 +359,27 @@ class AnalysisViewModel(
         applyAnalysisMove(cur, board, move)
     }
 
+    fun playTablebaseMove(uci: String) {
+        val cur = _state.value
+        val board = cur.boards[cur.currentPly]
+        val move = board.generateLegalMoves().firstOrNull { it.toUci() == uci.trim().lowercase() } ?: return
+        applyAnalysisMove(cur, board, move)
+    }
+
+    fun submitNotationMove(rawInput: String): Boolean {
+        val cur = _state.value
+        val board = cur.boards[cur.currentPly]
+        val move = VoiceMoveParser.parseSpokenMove(rawInput, board) ?: return false
+        applyAnalysisMove(cur, board, move)
+        return true
+    }
+
     private fun applyAnalysisMove(cur: AnalysisUiState, board: ChessBoard, move: Move) {
         val san = board.toSan(move)
         val nextBoard = board.makeMove(move)
         val prefixBoards = cur.boards.subList(0, cur.currentPly + 1) + nextBoard
         val prefixSans = cur.sanMoves.subList(0, cur.currentPly) + san
+        val prefixUcis = cur.uciMoves.subList(0, cur.currentPly.coerceAtMost(cur.uciMoves.size)) + move.toUci()
         val prefixSquares = cur.moveSquares.subList(0, cur.currentPly) + (move.from to move.to)
         val (eco, openName) = OpeningBook.identifyOpening(prefixSans, cur.variant, cur.chess960Pos)
         val explorer = OpeningExplorer.lookup(nextBoard, cur.variant, cur.chess960Pos)
@@ -330,6 +387,7 @@ class AnalysisViewModel(
             it.copy(
                 boards = prefixBoards,
                 sanMoves = prefixSans,
+                uciMoves = prefixUcis,
                 moveSquares = prefixSquares,
                 currentPly = prefixBoards.lastIndex,
                 selectedSquare = null,
@@ -366,11 +424,20 @@ class AnalysisViewModel(
             _state.update { it.copy(explorerPosition = explorer) }
         }
         evalJob = viewModelScope.launch {
-            _state.update { it.copy(isEvaluating = true) }
-            val result = withContext(Dispatchers.Default) {
-                engine.analyzePosition(board, maxDepth = 5, timeLimitMs = 650L)
+            _state.update { it.copy(isEvaluating = true, isProbingTablebase = true) }
+            val (result, tb) = withContext(Dispatchers.Default) {
+                val ev = engine.analyzePosition(board, maxDepth = 5, timeLimitMs = 650L)
+                val probe = EndgameTablebase.probe(board)
+                ev to probe
             }
-            _state.update { it.copy(liveEval = result, isEvaluating = false) }
+            _state.update {
+                it.copy(
+                    liveEval = result,
+                    isEvaluating = false,
+                    tablebaseResult = tb,
+                    isProbingTablebase = false
+                )
+            }
         }
     }
 

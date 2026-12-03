@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Casino
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Home
@@ -79,7 +81,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.runtime.LaunchedEffect
 import com.example.chess.coach.CoachVoiceEngine
+import com.example.chess.engine.ChessBoard
+import com.example.chess.engine.GameResult
 import com.example.chess.engine.GameVariant
+import com.example.chess.engine.PieceColor
 import com.example.data.ChessSoundPlayer
 import com.example.data.bluetooth.BluetoothChessManager
 import com.example.data.local.ChessDatabase
@@ -94,6 +99,7 @@ import com.example.ui.components.BluetoothLobbySheet
 import com.example.ui.components.ChessTimerSheetContent
 import com.example.ui.components.ThemeStudioSheetContent
 import com.example.ui.screens.AnalyzeScreen
+import com.example.ui.screens.BoardEditorScreen
 import com.example.ui.screens.CompeteScreen
 import com.example.ui.screens.EndgameScreen
 import com.example.ui.screens.FischerChessScreen
@@ -120,6 +126,7 @@ object AppRoutes {
     const val ENDGAME = "endgame"
     const val COMPETE = "compete"
     const val ANALYZE = "analyze"
+    const val BOARD_EDITOR = "board_editor"
     const val PROFILE = "profile"
 }
 
@@ -142,6 +149,7 @@ private val PRIMARY_NAV_ITEMS = listOf(
 private val ALL_RAIL_ITEMS = PRIMARY_NAV_ITEMS + listOf(
     NavDestinationItem(AppRoutes.ENDGAME, "Endgames", Icons.Filled.School, Icons.Outlined.School, "nav_endgame"),
     NavDestinationItem(AppRoutes.ANALYZE, "Analyze", Icons.Filled.Analytics, Icons.Outlined.Analytics, "nav_analyze"),
+    NavDestinationItem(AppRoutes.BOARD_EDITOR, "Editor", Icons.Filled.Edit, Icons.Outlined.Edit, "nav_board_editor"),
     NavDestinationItem(AppRoutes.PROFILE, "Profile", Icons.Filled.Person, Icons.Outlined.Person, "nav_profile")
 )
 
@@ -211,7 +219,8 @@ class MainActivity : ComponentActivity() {
                     volume = s.soundVolume,
                     pack = s.soundPack,
                     vibration = s.vibrationEnabled,
-                    notificationsEnabled = s.backgroundNotificationsEnabled
+                    notificationsEnabled = s.backgroundNotificationsEnabled,
+                    confirmMove = s.confirmMoveBeforeSending
                 )
             }
         }
@@ -341,11 +350,23 @@ fun GrandmasterAppShell(
             mainViewModel.recordDailyStreakRun(score)
         }
     }
+    LaunchedEffect(puzzleViewModel) {
+        puzzleViewModel.rushScoreEvents.collect { score ->
+            mainViewModel.recordPuzzleRushScore(score)
+        }
+    }
+    LaunchedEffect(puzzleViewModel) {
+        puzzleViewModel.survivalScoreEvents.collect { score ->
+            mainViewModel.recordPuzzleSurvivalScore(score)
+        }
+    }
 
     var showThemeStudioSheet by remember { mutableStateOf(false) }
     var showBluetoothLobbySheet by remember { mutableStateOf(false) }
     var showChessTimerSheet by remember { mutableStateOf(false) }
     var themeStudioInitialTab by remember { mutableIntStateOf(0) }
+    var boardEditorSeedFen by remember { mutableStateOf(ChessBoard.STANDARD_FEN) }
+    var boardEditorSeedPgn by remember { mutableStateOf("") }
     val openThemeStudio: (Int) -> Unit = { tabIdx ->
         themeStudioInitialTab = tabIdx.coerceIn(0, 1)
         showThemeStudioSheet = true
@@ -386,17 +407,19 @@ fun GrandmasterAppShell(
         AppRoutes.HOME -> stringResource(R.string.app_name)
         AppRoutes.PLAY -> "Play Chess"
         AppRoutes.FISCHER_960 -> "Fischer Chess 960"
-        AppRoutes.PUZZLES -> "Daily Puzzles"
-        AppRoutes.ENDGAME -> "Endgame Trainer"
+        AppRoutes.PUZZLES -> "Advance Puzzles"
+        AppRoutes.ENDGAME -> "Endgame & Tablebase"
         AppRoutes.COMPETE -> "Club & Tournaments"
         AppRoutes.ANALYZE -> "Engine Analysis"
+        AppRoutes.BOARD_EDITOR -> "Board & PGN Editor"
         AppRoutes.PROFILE -> "Player Profile"
         else -> stringResource(R.string.app_name)
     }
 
     val isSecondaryRoute = currentRoute == AppRoutes.ANALYZE ||
         currentRoute == AppRoutes.PROFILE ||
-        currentRoute == AppRoutes.ENDGAME
+        currentRoute == AppRoutes.ENDGAME ||
+        currentRoute == AppRoutes.BOARD_EDITOR
 
     val isCustomBackgroundActive = settings.backgroundPreset != ArenaBackgroundPreset.SOLID_THEME
     val chromeSurfaceColor = if (isCustomBackgroundActive) {
@@ -625,8 +648,32 @@ fun GrandmasterAppShell(
                                         navigateTo(AppRoutes.ANALYZE)
                                     }
                                 },
+                                onPlayFromFen = { fen ->
+                                    val parsedColor = ChessBoard.validateAndParseFen(fen).board?.sideToMove ?: PieceColor.WHITE
+                                    gameViewModel.startNewGame(
+                                        GameSetupConfig(
+                                            opponentMode = PlayOpponentMode.VS_AI,
+                                            timeControl = settings.effectiveTimeControl(),
+                                            chosenColor = parsedColor,
+                                            coachDavidEnabled = settings.coachDavidDefault,
+                                            initialFen = fen,
+                                            isRated = false
+                                        )
+                                    )
+                                    navigateTo(AppRoutes.PLAY)
+                                },
                                 onOpenChessTimer = { showChessTimerSheet = true },
                                 onAdjustUserRating = mainViewModel::adjustPlayerFormatRating,
+                                onOpenSettings = {
+                                    mainViewModel.openProfileTab(2)
+                                    navigateTo(AppRoutes.PROFILE)
+                                },
+                                onOpenBoardEditor = {
+                                    boardEditorSeedFen = ChessBoard.STANDARD_FEN
+                                    boardEditorSeedPgn = ""
+                                    navigateTo(AppRoutes.BOARD_EDITOR)
+                                },
+                                onOpenPuzzlesHub = { navigateTo(AppRoutes.PUZZLES) },
                                 tournaments = tournaments
                             )
                         }
@@ -653,7 +700,16 @@ fun GrandmasterAppShell(
                                 playerProfile = profile,
                                 onAdjustUserRating = mainViewModel::adjustPlayerFormatRating,
                                 onRenamePlayer = mainViewModel::updateUsername,
-                                onOpenTimerSheet = { showChessTimerSheet = true }
+                                onOpenTimerSheet = { showChessTimerSheet = true },
+                                onToggleNotationBar = mainViewModel::setShowNotationBar,
+                                onToggleShowCoordinates = mainViewModel::setShowCoordinates,
+                                onToggleCoordinateFormat = mainViewModel::setUseCoordinateNotation,
+                                onSelectNotationDisplayMode = mainViewModel::setNotationDisplayMode,
+                                onImportAndReviewFen = { fen ->
+                                    if (analysisViewModel.importAndReviewFen(fen)) {
+                                        navigateTo(AppRoutes.ANALYZE)
+                                    }
+                                }
                             )
                         }
 
@@ -677,7 +733,10 @@ fun GrandmasterAppShell(
                                 },
                                 onOpenBluetoothLobby = { showBluetoothLobbySheet = true },
                                 onSaveTimeControlPreference = mainViewModel::saveTimeControlPreference,
-                                onSetCoachDavidDefault = mainViewModel::setCoachDavidDefault
+                                onSetCoachDavidDefault = mainViewModel::setCoachDavidDefault,
+                                onToggleNotationBar = mainViewModel::setShowNotationBar,
+                                onToggleShowCoordinates = mainViewModel::setShowCoordinates,
+                                onToggleCoordinateFormat = mainViewModel::setUseCoordinateNotation
                             )
                         }
 
@@ -688,14 +747,22 @@ fun GrandmasterAppShell(
                                 attempts = puzzleAttempts,
                                 clubMembers = clubMembers,
                                 settings = settings,
-                                onOpenEndgameTrainer = { navigateTo(AppRoutes.ENDGAME) }
+                                onOpenEndgameTrainer = { navigateTo(AppRoutes.ENDGAME) },
+                                onToggleNotationBar = mainViewModel::setShowNotationBar,
+                                onToggleShowCoordinates = mainViewModel::setShowCoordinates,
+                                onToggleCoordinateFormat = mainViewModel::setUseCoordinateNotation,
+                                onSelectNotationDisplayMode = mainViewModel::setNotationDisplayMode
                             )
                         }
 
                         composable(AppRoutes.ENDGAME) {
                             EndgameScreen(
                                 endgameViewModel = resolvedEndgameVm,
-                                settings = settings
+                                settings = settings,
+                                onToggleNotationBar = mainViewModel::setShowNotationBar,
+                                onToggleShowCoordinates = mainViewModel::setShowCoordinates,
+                                onToggleCoordinateFormat = mainViewModel::setUseCoordinateNotation,
+                                onSelectNotationDisplayMode = mainViewModel::setNotationDisplayMode
                             )
                         }
 
@@ -721,10 +788,54 @@ fun GrandmasterAppShell(
                                 analysisViewModel = analysisViewModel,
                                 settings = settings,
                                 onPlayFromFen = { fen ->
+                                    val parsedColor = ChessBoard.validateAndParseFen(fen).board?.sideToMove ?: PieceColor.WHITE
                                     gameViewModel.startNewGame(
                                         GameSetupConfig(
                                             opponentMode = PlayOpponentMode.VS_AI,
                                             timeControl = settings.effectiveTimeControl(),
+                                            chosenColor = parsedColor,
+                                            coachDavidEnabled = settings.coachDavidDefault,
+                                            initialFen = fen,
+                                            isRated = false
+                                        )
+                                    )
+                                    navigateTo(AppRoutes.PLAY)
+                                },
+                                onOpenBoardEditor = { fen, pgn ->
+                                    boardEditorSeedFen = fen
+                                    boardEditorSeedPgn = pgn
+                                    navigateTo(AppRoutes.BOARD_EDITOR)
+                                },
+                                onToggleNotationBar = mainViewModel::setShowNotationBar,
+                                onToggleShowCoordinates = mainViewModel::setShowCoordinates,
+                                onToggleCoordinateFormat = mainViewModel::setUseCoordinateNotation,
+                                onSelectNotationDisplayMode = mainViewModel::setNotationDisplayMode
+                            )
+                        }
+
+                        composable(AppRoutes.BOARD_EDITOR) {
+                            BoardEditorScreen(
+                                settings = settings,
+                                initialFen = boardEditorSeedFen,
+                                initialPgn = boardEditorSeedPgn,
+                                onAnalyzePosition = { startFen, sanMoves, variant, title ->
+                                    analysisViewModel.loadGameSequence(
+                                        title = title,
+                                        startFen = startFen,
+                                        sanMoves = sanMoves,
+                                        variant = variant
+                                    )
+                                    navigateTo(AppRoutes.ANALYZE)
+                                },
+                                onPlayFromFen = { fen ->
+                                    val parsedColor = ChessBoard.validateAndParseFen(fen).board?.sideToMove ?: PieceColor.WHITE
+                                    gameViewModel.startNewGame(
+                                        GameSetupConfig(
+                                            opponentMode = PlayOpponentMode.VS_AI,
+                                            timeControl = settings.effectiveTimeControl(),
+                                            aiSkillLevel = settings.defaultAiSkill,
+                                            customOpponentRating = settings.defaultOpponentElo,
+                                            chosenColor = parsedColor,
                                             coachDavidEnabled = settings.coachDavidDefault,
                                             initialFen = fen,
                                             isRated = false
@@ -830,6 +941,19 @@ fun GrandmasterAppShell(
             ChessTimerSheetContent(
                 initialTimeControl = settings.effectiveTimeControl(),
                 onPlaySound = { eff -> resolvedSoundMgr.preview(eff) },
+                onUpdateCurrentMatchTimer = if (gameState.result == GameResult.IN_PROGRESS) {
+                    { tc ->
+                        mainViewModel.saveTimeControlPreference(
+                            false,
+                            tc.label,
+                            tc.initialSeconds / 60,
+                            tc.initialSeconds % 60,
+                            tc.incrementSeconds
+                        )
+                        gameViewModel.updateTimeControlForActiveMatch(tc)
+                        navigateTo(AppRoutes.PLAY)
+                    }
+                } else null,
                 onApplyToNewGame = { tc ->
                     mainViewModel.saveTimeControlPreference(
                         false,
@@ -838,11 +962,18 @@ fun GrandmasterAppShell(
                         tc.initialSeconds % 60,
                         tc.incrementSeconds
                     )
+                    val preservedFen = gameState.startFen.takeIf {
+                        it != ChessBoard.STANDARD_FEN && gameState.config.variant != GameVariant.FISCHER960
+                    }
                     gameViewModel.startNewGame(
-                        GameSetupConfig(
-                            opponentMode = PlayOpponentMode.VS_AI,
+                        gameState.config.copy(
+                            opponentMode = if (gameState.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND) {
+                                PlayOpponentMode.VS_AI
+                            } else gameState.config.opponentMode,
                             timeControl = tc,
-                            coachDavidEnabled = settings.coachDavidDefault
+                            coachDavidEnabled = gameState.config.coachDavidEnabled || settings.coachDavidDefault,
+                            initialFen = preservedFen,
+                            isRated = if (preservedFen != null) false else gameState.config.isRated
                         )
                     )
                     navigateTo(AppRoutes.PLAY)

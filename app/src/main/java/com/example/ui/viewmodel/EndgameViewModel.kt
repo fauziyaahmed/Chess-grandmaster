@@ -3,16 +3,19 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.chess.coach.CoachVoiceEngine
+import com.example.chess.coach.VoiceMoveParser
 import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.ChessEngine
 import com.example.chess.engine.EndgameCategory
 import com.example.chess.engine.EndgameDrill
 import com.example.chess.engine.EndgameLibrary
+import com.example.chess.engine.EndgameTablebase
 import com.example.chess.engine.GameResult
 import com.example.chess.engine.Move
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PieceType
 import com.example.chess.engine.Square
+import com.example.chess.engine.TablebaseProbeResult
 import com.example.chess.engine.TerminationReason
 import com.example.data.ChessSoundPlayer
 import com.example.data.SoundEffect
@@ -50,6 +53,7 @@ data class EndgameUiState(
     val board: ChessBoard = ChessBoard.fromFen(EndgameLibrary.ALL_DRILLS.first().fen),
     val boardHistory: List<ChessBoard> = listOf(ChessBoard.fromFen(EndgameLibrary.ALL_DRILLS.first().fen)),
     val sanHistory: List<String> = emptyList(),
+    val uciHistory: List<String> = emptyList(),
     val moveSquaresHistory: List<Pair<Int, Int>> = emptyList(),
     val reviewPly: Int? = null,
     val playerSide: PieceColor = PieceColor.WHITE,
@@ -72,7 +76,9 @@ data class EndgameUiState(
     val mateInMoves: Int? = null,
     val coachMessage: String = EndgameLibrary.ALL_DRILLS.first().strategyGuide,
     val earnedStars: Int = 0,
-    val isVoiceSpeaking: Boolean = false
+    val isVoiceSpeaking: Boolean = false,
+    val tablebaseResult: TablebaseProbeResult? = null,
+    val isProbingTablebase: Boolean = false
 ) {
     val displayedPly: Int
         get() = (reviewPly ?: sanHistory.size).coerceIn(0, (boardHistory.size - 1).coerceAtLeast(0))
@@ -281,6 +287,31 @@ class EndgameViewModel(
         }
     }
 
+    fun submitNotationMove(rawInput: String): Boolean {
+        val cur = _state.value
+        if (cur.status != EndgameStatus.PLAYING || cur.isDefenderThinking || cur.pendingPromotion != null) return false
+        if (cur.board.sideToMove != cur.playerSide) return false
+        if (cur.isReviewingHistory) {
+            _state.update { it.copy(reviewPly = null, selectedSquare = null, legalMovesForSelected = emptyList()) }
+        }
+        val activeBoard = _state.value.board
+        val move = VoiceMoveParser.parseSpokenMove(rawInput, activeBoard) ?: return false
+        playUserMove(move)
+        return true
+    }
+
+    fun playTablebaseMove(uci: String) {
+        val cur = _state.value
+        if (cur.status != EndgameStatus.PLAYING || cur.isDefenderThinking || cur.pendingPromotion != null) return
+        if (cur.board.sideToMove != cur.playerSide) return
+        if (cur.isReviewingHistory) {
+            _state.update { it.copy(reviewPly = null, selectedSquare = null, legalMovesForSelected = emptyList()) }
+        }
+        val activeBoard = _state.value.board
+        val move = activeBoard.generateLegalMoves().firstOrNull { it.toUci() == uci.trim().lowercase() } ?: return
+        playUserMove(move)
+    }
+
     private fun playUserMove(move: Move) {
         val cur = _state.value
         val before = cur.board
@@ -319,6 +350,7 @@ class EndgameViewModel(
                 board = next,
                 boardHistory = it.boardHistory + next,
                 sanHistory = it.sanHistory + san,
+                uciHistory = it.uciHistory + move.toUci(),
                 moveSquaresHistory = it.moveSquaresHistory + (move.from to move.to),
                 reviewPly = null,
                 movesUsed = nextMovesUsed,
@@ -394,6 +426,7 @@ class EndgameViewModel(
                     board = afterReply,
                     boardHistory = it.boardHistory + afterReply,
                     sanHistory = it.sanHistory + replySan,
+                    uciHistory = it.uciHistory + reply.toUci(),
                     moveSquaresHistory = it.moveSquaresHistory + (reply.from to reply.to),
                     lastMoveFrom = reply.from,
                     lastMoveTo = reply.to,
@@ -458,6 +491,7 @@ class EndgameViewModel(
                 board = nextBoard,
                 boardHistory = it.boardHistory + nextBoard,
                 sanHistory = it.sanHistory + san,
+                uciHistory = it.uciHistory + move.toUci(),
                 moveSquaresHistory = it.moveSquaresHistory + (move.from to move.to),
                 reviewPly = null,
                 movesUsed = movesUsed,
@@ -488,10 +522,12 @@ class EndgameViewModel(
 
         var trimmedBoards = cur.boardHistory.dropLast(1)
         var trimmedSans = cur.sanHistory.dropLast(1)
+        var trimmedUcis = cur.uciHistory.dropLast(1)
         var trimmedSquares = cur.moveSquaresHistory.dropLast(1)
         while (trimmedBoards.size > 1 && trimmedBoards.last().sideToMove != cur.playerSide) {
             trimmedBoards = trimmedBoards.dropLast(1)
             trimmedSans = trimmedSans.dropLast(1)
+            trimmedUcis = trimmedUcis.dropLast(1)
             trimmedSquares = trimmedSquares.dropLast(1)
         }
 
@@ -504,6 +540,7 @@ class EndgameViewModel(
                 board = rolledBoard,
                 boardHistory = trimmedBoards,
                 sanHistory = trimmedSans,
+                uciHistory = trimmedUcis,
                 moveSquaresHistory = trimmedSquares,
                 reviewPly = null,
                 movesUsed = rolledMovesUsed,
@@ -573,8 +610,11 @@ class EndgameViewModel(
     private fun refreshLiveEvaluation(board: ChessBoard, playerSide: PieceColor) {
         evalJob?.cancel()
         evalJob = viewModelScope.launch {
-            val eval = withContext(Dispatchers.Default) {
-                engine.analyzePosition(board, maxDepth = 4, timeLimitMs = 260L)
+            _state.update { it.copy(isProbingTablebase = true) }
+            val (eval, tb) = withContext(Dispatchers.Default) {
+                val ev = engine.analyzePosition(board, maxDepth = 4, timeLimitMs = 260L)
+                val probe = EndgameTablebase.probe(board)
+                ev to probe
             }
             val playerMate = eval.mateIn?.let { m ->
                 val isWinningMate = (playerSide == PieceColor.WHITE && m > 0) || (playerSide == PieceColor.BLACK && m < 0)
@@ -583,7 +623,9 @@ class EndgameViewModel(
             _state.update {
                 it.copy(
                     evalLabel = eval.formattedScore(),
-                    mateInMoves = playerMate
+                    mateInMoves = playerMate,
+                    tablebaseResult = tb,
+                    isProbingTablebase = false
                 )
             }
         }

@@ -93,12 +93,14 @@ val SAMPLE_FEN_PRESETS = listOf(
     )
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FenImportDialog(
     initialFen: String = ChessBoard.STANDARD_FEN,
     settings: UserSettings = UserSettings(),
     onDismiss: () -> Unit,
-    onImportAndReview: (String) -> Unit
+    onImportAndReview: (String) -> Unit,
+    onPlayFromFen: ((String) -> Unit)? = null
 ) {
     val clipboard = LocalClipboardManager.current
     var fenText by remember(initialFen) { mutableStateOf(initialFen) }
@@ -237,19 +239,39 @@ fun FenImportDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    if (validation.isValid) {
-                        onImportAndReview(validation.normalizedFen)
-                    }
-                },
-                enabled = validation.isValid,
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
-                modifier = Modifier.testTag("confirm_fen_import_btn")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Import & Review")
+                if (onPlayFromFen != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (validation.isValid) {
+                                onPlayFromFen(validation.normalizedFen)
+                            }
+                        },
+                        enabled = validation.isValid,
+                        modifier = Modifier.testTag("confirm_fen_play_btn")
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play FEN")
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (validation.isValid) {
+                            onImportAndReview(validation.normalizedFen)
+                        }
+                    },
+                    enabled = validation.isValid,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                    modifier = Modifier.testTag("confirm_fen_import_btn")
+                ) {
+                    Icon(Icons.Filled.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import & Review")
+                }
             }
         },
         dismissButton = {
@@ -341,45 +363,6 @@ fun FenPositionReviewCard(
                     }
                 }
 
-                if (review.topCandidateLines.isNotEmpty()) {
-                    Text("Top Candidate Continuations", style = MaterialTheme.typography.labelLarge)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        review.topCandidateLines.forEachIndexed { idx, line ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(10.dp),
-                                onClick = { onPlayCandidateMove(line.san) },
-                                modifier = Modifier.fillMaxWidth().testTag("fen_candidate_$idx")
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}. ${line.continuationSan.joinToString(" ")}",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Surface(
-                                        color = EmeraldPrimary.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text(
-                                            text = line.evalScoreText,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                            color = EmeraldPrimary,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Button(
                     onClick = onPlayVsAiFromPosition,
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
@@ -388,6 +371,58 @@ fun FenPositionReviewCard(
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Play vs AI from This Position")
+                }
+
+                if (review.topCandidateLines.isNotEmpty()) {
+                    Text("Top 3 Moves — Coach Guide", style = MaterialTheme.typography.labelLarge)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        review.topCandidateLines.forEachIndexed { idx, line ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(10.dp),
+                                onClick = { onPlayCandidateMove(line.san) },
+                                modifier = Modifier.fillMaxWidth().testTag("fen_candidate_$idx")
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}. ${line.continuationSan.joinToString(" ")}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            color = EmeraldPrimary.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = line.evalScoreText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = EmeraldPrimary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    if (line.humanGuidance.isNotBlank()) {
+                                        Text(
+                                            text = line.humanGuidance,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("fen_candidate_guide_$idx")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

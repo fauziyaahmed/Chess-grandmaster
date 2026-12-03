@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Handshake
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TrendingUp
@@ -73,6 +75,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -124,11 +127,13 @@ import com.example.data.RatingCalculator
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.BlindChessPanel
 import com.example.ui.components.ChessBoardView
+import com.example.ui.components.ChessNotationSection
 import com.example.ui.components.ChessPieceIcon
 import com.example.ui.components.CoachDavidOptionToggle
 import com.example.ui.components.ConditionalMoveSheet
 import com.example.ui.components.CountryFlag
 import com.example.ui.components.EvaluationBar
+import com.example.ui.components.FenImportDialog
 import com.example.ui.components.InteractiveMoveHistoryCard
 import com.example.ui.components.LogicalEvalFlowGraph
 import com.example.ui.components.OpeningExplorerCard
@@ -171,12 +176,18 @@ fun PlayScreen(
     playerProfile: com.example.data.local.PlayerProfileEntity? = null,
     onAdjustUserRating: (String, Int) -> Unit = { _, _ -> },
     onRenamePlayer: (String) -> Unit = {},
-    onOpenTimerSheet: () -> Unit = {}
+    onOpenTimerSheet: () -> Unit = {},
+    onToggleNotationBar: (Boolean) -> Unit = {},
+    onToggleShowCoordinates: (Boolean) -> Unit = {},
+    onToggleCoordinateFormat: (Boolean) -> Unit = {},
+    onSelectNotationDisplayMode: ((String) -> Unit)? = null,
+    onImportAndReviewFen: (String) -> Unit = {}
 ) {
     val state by gameViewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var showSetupSheet by remember { mutableStateOf(false) }
+    var showFenImportDialog by remember { mutableStateOf(false) }
     var showChatSheet by remember { mutableStateOf(false) }
     var showResignConfirm by remember { mutableStateOf(false) }
     var showConditionalSheet by remember { mutableStateOf(false) }
@@ -223,7 +234,8 @@ fun PlayScreen(
         settings.autoPromoteQueen,
         settings.coachVoiceEnabled,
         settings.vibrationEnabled,
-        settings.backgroundNotificationsEnabled
+        settings.backgroundNotificationsEnabled,
+        settings.confirmMoveBeforeSending
     ) {
         gameViewModel.syncPreferences(
             sound = settings.soundEnabled,
@@ -232,7 +244,8 @@ fun PlayScreen(
             volume = settings.soundVolume,
             pack = settings.soundPack,
             vibration = settings.vibrationEnabled,
-            notificationsEnabled = settings.backgroundNotificationsEnabled
+            notificationsEnabled = settings.backgroundNotificationsEnabled,
+            confirmMove = settings.confirmMoveBeforeSending
         )
     }
 
@@ -299,9 +312,9 @@ fun PlayScreen(
                                 flipped = state.flipped,
                                 showCoordinates = settings.showCoordinates,
                                 selectedSquare = if (state.isReviewingHistory) null else state.selectedSquare,
-                                legalMovesForSelected = if (state.isReviewingHistory) emptyList() else state.legalMovesForSelected,
-                                lastMoveFrom = state.displayedLastMoveFrom,
-                                lastMoveTo = state.displayedLastMoveTo,
+                                legalMovesForSelected = if (state.isReviewingHistory || !settings.highlightLegalMoves) emptyList() else state.legalMovesForSelected,
+                                lastMoveFrom = if (settings.showLastMoveHighlight) state.displayedLastMoveFrom else null,
+                                lastMoveTo = if (settings.showLastMoveHighlight) state.displayedLastMoveTo else null,
                                 bestMoveFrom = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowFrom else null,
                                 bestMoveTo = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowTo else null,
                                 castleGuides = if (state.isReviewingHistory) emptyList() else state.castleGuides,
@@ -357,6 +370,16 @@ fun PlayScreen(
                         onSaveNow = gameViewModel::saveGameToHistoryNow,
                         onRematch = { gameViewModel.startNewGame(state.config) }
                     )
+                    state.pendingConfirmMove?.let { pending ->
+                        if (state.result == GameResult.IN_PROGRESS) {
+                            Spacer(Modifier.height(6.dp))
+                            PendingMoveConfirmBar(
+                                moveSan = remember(state.board, pending) { state.board.toSan(pending) },
+                                onConfirm = gameViewModel::confirmPendingMove,
+                                onCancel = gameViewModel::cancelPendingMove
+                            )
+                        }
+                    }
                 }
 
                 Column(
@@ -383,6 +406,7 @@ fun PlayScreen(
                         onToggleVibration = { onToggleVibration(!settings.vibrationEnabled) },
                         onOpenSkillDialog = { showQuickSkillDialog = true },
                         onOpenUserRatingDialog = { showQuickRatingDialog = true },
+                        onOpenFenDialog = { showFenImportDialog = true },
                         onToggleCastleGuide = gameViewModel::toggleCastleGuide,
                         onOpenBluetoothLobby = onOpenBluetoothLobby,
                         onRespondDrawOffer = gameViewModel::respondToDrawOffer,
@@ -417,10 +441,30 @@ fun PlayScreen(
                             onSubmitSpokenOrTypedMove = gameViewModel::submitSpokenOrTypedMove
                         )
                     }
+                    ChessNotationSection(
+                        showNotationBar = settings.showNotationBar,
+                        showCoordinates = settings.showCoordinates,
+                        useCoordinateNotation = settings.useCoordinateNotation,
+                        onToggleNotationBar = onToggleNotationBar,
+                        onToggleShowCoordinates = onToggleShowCoordinates,
+                        onToggleCoordinateNotation = onToggleCoordinateFormat,
+                        onSubmitNotationMove = gameViewModel::submitNotationMove,
+                        isMoveInputEnabled = state.result == GameResult.IN_PROGRESS &&
+                            !state.isClockPaused &&
+                            !state.isReviewingHistory &&
+                            state.config.opponentMode != PlayOpponentMode.SPECTATOR &&
+                            (state.playerSide == null || displayedBoard.sideToMove == state.playerSide),
+                        notationDisplayMode = settings.notationDisplayMode,
+                        onSelectNotationDisplayMode = onSelectNotationDisplayMode
+                    )
                     InteractiveMoveHistoryCard(
                         sanMoves = state.sanHistory,
                         displayedPly = state.displayedPly,
-                        onJumpToPly = gameViewModel::jumpToMovePly
+                        onJumpToPly = gameViewModel::jumpToMovePly,
+                        startingSide = state.boardHistory.firstOrNull()?.sideToMove ?: PieceColor.WHITE,
+                        uciMoves = state.moveUciHistory,
+                        useCoordinateNotation = settings.useCoordinateNotation,
+                        notationDisplayMode = settings.notationDisplayMode
                     )
                     AnimatedVisibility(visible = state.isLiveAnalysisEnabled) {
                         LivePlayAnalysisCard(
@@ -455,6 +499,7 @@ fun PlayScreen(
                             state = state,
                             onRematch = { gameViewModel.startNewGame(state.config) },
                             onAnalyze = { state.savedMatchId?.let(onAnalyzeMatch) },
+                            onToggleFavourite = gameViewModel::toggleCurrentMatchFavourite,
                             onOpenHistory = onOpenHistory,
                             onSharePgn = { shareText(context, buildQuickPgn(state)) }
                         )
@@ -488,6 +533,7 @@ fun PlayScreen(
                     onToggleVibration = { onToggleVibration(!settings.vibrationEnabled) },
                     onOpenSkillDialog = { showQuickSkillDialog = true },
                     onOpenUserRatingDialog = { showQuickRatingDialog = true },
+                    onOpenFenDialog = { showFenImportDialog = true },
                     onToggleCastleGuide = gameViewModel::toggleCastleGuide,
                     onOpenBluetoothLobby = onOpenBluetoothLobby,
                     onRespondDrawOffer = gameViewModel::respondToDrawOffer,
@@ -555,9 +601,9 @@ fun PlayScreen(
                                 flipped = state.flipped,
                                 showCoordinates = settings.showCoordinates,
                                 selectedSquare = if (state.isReviewingHistory) null else state.selectedSquare,
-                                legalMovesForSelected = if (state.isReviewingHistory) emptyList() else state.legalMovesForSelected,
-                                lastMoveFrom = state.displayedLastMoveFrom,
-                                lastMoveTo = state.displayedLastMoveTo,
+                                legalMovesForSelected = if (state.isReviewingHistory || !settings.highlightLegalMoves) emptyList() else state.legalMovesForSelected,
+                                lastMoveFrom = if (settings.showLastMoveHighlight) state.displayedLastMoveFrom else null,
+                                lastMoveTo = if (settings.showLastMoveHighlight) state.displayedLastMoveTo else null,
                                 bestMoveFrom = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowFrom else null,
                                 bestMoveTo = if (!state.isReviewingHistory && state.showCoachArrow) state.coachArrowTo else null,
                                 castleGuides = if (state.isReviewingHistory) emptyList() else state.castleGuides,
@@ -615,6 +661,16 @@ fun PlayScreen(
                     onRematch = { gameViewModel.startNewGame(state.config) }
                 )
 
+                state.pendingConfirmMove?.let { pending ->
+                    if (state.result == GameResult.IN_PROGRESS) {
+                        PendingMoveConfirmBar(
+                            moveSan = remember(state.board, pending) { state.board.toSan(pending) },
+                            onConfirm = gameViewModel::confirmPendingMove,
+                            onCancel = gameViewModel::cancelPendingMove
+                        )
+                    }
+                }
+
                 if (state.statusMessage.isNotBlank()) {
                     Text(
                         text = state.statusMessage,
@@ -646,10 +702,31 @@ fun PlayScreen(
                     )
                 }
 
+                ChessNotationSection(
+                    showNotationBar = settings.showNotationBar,
+                    showCoordinates = settings.showCoordinates,
+                    useCoordinateNotation = settings.useCoordinateNotation,
+                    onToggleNotationBar = onToggleNotationBar,
+                    onToggleShowCoordinates = onToggleShowCoordinates,
+                    onToggleCoordinateNotation = onToggleCoordinateFormat,
+                    onSubmitNotationMove = gameViewModel::submitNotationMove,
+                    isMoveInputEnabled = state.result == GameResult.IN_PROGRESS &&
+                        !state.isClockPaused &&
+                        !state.isReviewingHistory &&
+                        state.config.opponentMode != PlayOpponentMode.SPECTATOR &&
+                        (state.playerSide == null || displayedBoard.sideToMove == state.playerSide),
+                    notationDisplayMode = settings.notationDisplayMode,
+                    onSelectNotationDisplayMode = onSelectNotationDisplayMode
+                )
+
                 InteractiveMoveHistoryCard(
                     sanMoves = state.sanHistory,
                     displayedPly = state.displayedPly,
-                    onJumpToPly = gameViewModel::jumpToMovePly
+                    onJumpToPly = gameViewModel::jumpToMovePly,
+                    startingSide = state.boardHistory.firstOrNull()?.sideToMove ?: PieceColor.WHITE,
+                    uciMoves = state.moveUciHistory,
+                    useCoordinateNotation = settings.useCoordinateNotation,
+                    notationDisplayMode = settings.notationDisplayMode
                 )
 
                 AnimatedVisibility(visible = state.isLiveAnalysisEnabled) {
@@ -688,6 +765,7 @@ fun PlayScreen(
                         state = state,
                         onRematch = { gameViewModel.startNewGame(state.config) },
                         onAnalyze = { state.savedMatchId?.let(onAnalyzeMatch) },
+                        onToggleFavourite = gameViewModel::toggleCurrentMatchFavourite,
                         onOpenHistory = onOpenHistory,
                         onSharePgn = { shareText(context, buildQuickPgn(state)) }
                     )
@@ -761,6 +839,7 @@ fun PlayScreen(
         ModalBottomSheet(onDismissRequest = { showSetupSheet = false }) {
             NewGameSetupSheet(
                 currentConfig = state.config,
+                activeStartFen = state.startFen,
                 playerRating = activeUserRating,
                 settings = settings,
                 onStart = { cfg ->
@@ -775,6 +854,31 @@ fun PlayScreen(
                 onSaveTimeControlPreference = onSaveTimeControlPreference
             )
         }
+    }
+
+    if (showFenImportDialog) {
+        FenImportDialog(
+            initialFen = state.board.toFen(),
+            settings = settings,
+            onDismiss = { showFenImportDialog = false },
+            onImportAndReview = { fen ->
+                showFenImportDialog = false
+                onImportAndReviewFen(fen)
+            },
+            onPlayFromFen = { fen ->
+                showFenImportDialog = false
+                val side = ChessBoard.validateAndParseFen(fen).board?.sideToMove ?: PieceColor.WHITE
+                gameViewModel.startNewGame(
+                    state.config.copy(
+                        variant = GameVariant.STANDARD,
+                        initialFen = fen,
+                        initialSanMoves = emptyList(),
+                        chosenColor = side,
+                        isRated = false
+                    )
+                )
+            }
+        )
     }
 
     if (showRenameDialog) {
@@ -934,12 +1038,14 @@ private fun MatchInfoPillsBar(
     onToggleVibration: () -> Unit,
     onOpenSkillDialog: () -> Unit,
     onOpenUserRatingDialog: () -> Unit,
+    onOpenFenDialog: () -> Unit,
     onToggleCastleGuide: () -> Unit,
     onOpenBluetoothLobby: () -> Unit,
     onRespondDrawOffer: (Boolean) -> Unit,
     onOpenConditional: () -> Unit
 ) {
     val formatLabel = activeFormatKey.lowercase().replaceFirstChar { it.uppercase() }
+    val hasCustomFen = state.startFen != ChessBoard.STANDARD_FEN && state.config.variant != GameVariant.FISCHER960
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -962,6 +1068,32 @@ private fun MatchInfoPillsBar(
                         text = "Your $formatLabel: $userFormatRating",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = ChampionshipGold
+                    )
+                }
+            }
+
+            Surface(
+                color = if (hasCustomFen) ChampionshipGold.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clickable(onClick = onOpenFenDialog)
+                    .testTag("play_custom_fen_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Code,
+                        contentDescription = "Load or Edit FEN",
+                        tint = if (hasCustomFen) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (hasCustomFen) "FEN Active" else "Load FEN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasCustomFen) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -1417,6 +1549,24 @@ private fun CoachDavidPanelCard(
                                 color = EmeraldPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
+                        }
+                    }
+                }
+                if (fb.candidateExplanations.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        fb.candidateExplanations.forEachIndexed { idx, tipText ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("coach_candidate_tip_$idx")
+                            ) {
+                                Text(
+                                    text = tipText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2070,10 +2220,52 @@ private fun LivePlayAnalysisCard(
 }
 
 @Composable
+private fun PendingMoveConfirmBar(
+    moveSan: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Surface(
+        color = ChampionshipGold.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().testTag("pending_move_confirm_bar")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Confirm move: $moveSan",
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = ChampionshipGold,
+                modifier = Modifier.weight(1f)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_move_cancel_btn")
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = onConfirm,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_move_send_btn")
+                ) {
+                    Text("Confirm Move")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PostGameCard(
     state: ActiveGameState,
     onRematch: () -> Unit,
     onAnalyze: () -> Unit,
+    onToggleFavourite: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onSharePgn: () -> Unit
 ) {
@@ -2166,6 +2358,28 @@ private fun PostGameCard(
                 }
             }
 
+            FilledTonalButton(
+                onClick = onToggleFavourite,
+                enabled = state.savedMatchId != null,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (state.isCurrentMatchFavourite) ChampionshipGold.copy(alpha = 0.24f)
+                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                ),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("postgame_favourite_btn")
+            ) {
+                Icon(
+                    imageVector = if (state.isCurrentMatchFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                    contentDescription = "Favourite Match",
+                    tint = if (state.isCurrentMatchFavourite) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (state.isCurrentMatchFavourite) "Saved to Favourites ★" else "Add to Favourites",
+                    color = if (state.isCurrentMatchFavourite) ChampionshipGold else MaterialTheme.colorScheme.onSurface
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2202,14 +2416,23 @@ private fun signedInt(v: Int): String = if (v >= 0) "+$v" else "$v"
 @Composable
 private fun NewGameSetupSheet(
     currentConfig: GameSetupConfig,
+    activeStartFen: String = ChessBoard.STANDARD_FEN,
     playerRating: Int,
     settings: UserSettings,
     onStart: (GameSetupConfig) -> Unit,
     onOpenBluetoothLobby: () -> Unit,
     onSaveTimeControlPreference: (Boolean, String, Int, Int, Int) -> Unit
 ) {
+    val initialCustomFen = remember(currentConfig.initialFen, activeStartFen, currentConfig.variant) {
+        currentConfig.initialFen?.takeIf { it.isNotBlank() }
+            ?: if (activeStartFen != ChessBoard.STANDARD_FEN && currentConfig.variant != GameVariant.FISCHER960) activeStartFen else ""
+    }
     var mode by remember { mutableStateOf(if (currentConfig.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND) PlayOpponentMode.VS_AI else currentConfig.opponentMode) }
     var variant by remember { mutableStateOf(currentConfig.variant) }
+    var fenText by remember(initialCustomFen) { mutableStateOf(initialCustomFen) }
+    val fenValidation = remember(fenText) {
+        if (fenText.isBlank()) null else ChessBoard.validateAndParseFen(fenText)
+    }
     var selectedPreset by remember { mutableStateOf(currentConfig.timeControl) }
     var useCustomTime by remember {
         mutableStateOf(!currentConfig.timeControl.isUntimed && TimeControl.PRESETS.none { it.label == currentConfig.timeControl.label })
@@ -2277,6 +2500,44 @@ private fun NewGameSetupSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Custom FEN Position (optional)", style = MaterialTheme.typography.titleSmall)
+                    if (fenText.isNotBlank()) {
+                        TextButton(
+                            onClick = { fenText = "" },
+                            modifier = Modifier.testTag("setup_clear_fen_btn")
+                        ) {
+                            Text("Use Standard")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = fenText,
+                    onValueChange = { fenText = it },
+                    label = { Text("Paste FEN to keep or start from position") },
+                    maxLines = 2,
+                    isError = fenValidation != null && !fenValidation.isValid,
+                    modifier = Modifier.fillMaxWidth().testTag("setup_fen_input")
+                )
+                if (fenValidation != null) {
+                    Text(
+                        text = if (fenValidation.isValid) {
+                            val sideWord = if (fenValidation.board?.sideToMove == PieceColor.BLACK) "Black" else "White"
+                            "Custom FEN preserved ($sideWord to move)"
+                        } else {
+                            fenValidation.errorMessage ?: "Invalid FEN"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (fenValidation.isValid) EmeraldPrimary else CrimsonRed
+                    )
+                }
+            }
         }
 
         TimeControlPickerSection(
@@ -2424,6 +2685,9 @@ private fun NewGameSetupSheet(
                 } else selectedPreset
                 onSaveTimeControlPreference(useCustomTime, selectedPreset.label, customMinutes, customSeconds, customIncrement)
                 val pos = customPosText.toIntOrNull()?.coerceIn(0, 959)
+                val resolvedFen = if (variant == GameVariant.STANDARD && fenValidation?.isValid == true) {
+                    fenValidation.normalizedFen
+                } else null
                 onStart(
                     GameSetupConfig(
                         opponentMode = mode,
@@ -2435,10 +2699,12 @@ private fun NewGameSetupSheet(
                         customOpponentRating = if (mode == PlayOpponentMode.VS_AI) selectedOppElo else null,
                         coachDavidEnabled = coachDavidEnabled,
                         isRated = isRated,
-                        isBlindMode = isBlindMode
+                        isBlindMode = isBlindMode,
+                        initialFen = resolvedFen
                     )
                 )
             },
+            enabled = variant == GameVariant.FISCHER960 || fenValidation == null || fenValidation.isValid,
             modifier = Modifier.fillMaxWidth().testTag("start_configured_game_btn")
         ) {
             Text("Start Match")

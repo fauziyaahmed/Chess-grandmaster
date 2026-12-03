@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.chess.engine.GameVariant
 import com.example.chess.engine.TimeControl
 import com.example.data.SoundPack
 import com.example.ui.theme.AppThemeOption
@@ -68,7 +69,19 @@ data class UserSettings(
     val bestDailyPuzzleStreak: Int = 0,
     val lastDailyPuzzleEpochDay: Long = 0L,
     val dailyPuzzleCompletedEpochDays: Set<Long> = emptySet(),
-    val bestDailyStreakRun: Int = 0
+    val bestDailyStreakRun: Int = 0,
+    val showNotationBar: Boolean = false,
+    val useCoordinateNotation: Boolean = false,
+    val notationDisplayMode: String = "SAN", // "SAN", "COORD", "UCI"
+    val preferredColor: String = "WHITE", // "WHITE", "BLACK", "RANDOM"
+    val defaultAiSkill: Int = 4, // 1..8
+    val defaultOpponentElo: Int = 1400,
+    val defaultVariant: GameVariant = GameVariant.STANDARD,
+    val highlightLegalMoves: Boolean = true,
+    val showLastMoveHighlight: Boolean = true,
+    val confirmMoveBeforeSending: Boolean = false,
+    val bestPuzzleRushScore: Int = 0,
+    val bestPuzzleSurvivalScore: Int = 0
 ) {
     fun effectiveTimeControl(): TimeControl = if (useCustomTimeDefault) {
         TimeControl.custom(customMinutes, customSeconds, customIncrementSec)
@@ -130,12 +143,27 @@ class SettingsDataStore(private val context: Context) {
         val LAST_DAILY_PUZZLE_EPOCH_DAY = longPreferencesKey("last_daily_puzzle_epoch_day")
         val DAILY_PUZZLE_HISTORY_DAYS = stringPreferencesKey("daily_puzzle_history_days")
         val BEST_DAILY_STREAK_RUN = intPreferencesKey("best_daily_streak_run")
+        val SHOW_NOTATION_BAR = booleanPreferencesKey("show_notation_bar")
+        val USE_COORDINATE_NOTATION = booleanPreferencesKey("use_coordinate_notation")
+        val NOTATION_DISPLAY_MODE = stringPreferencesKey("notation_display_mode")
+        val PREFERRED_COLOR = stringPreferencesKey("preferred_color")
+        val DEFAULT_AI_SKILL = intPreferencesKey("default_ai_skill")
+        val DEFAULT_OPPONENT_ELO = intPreferencesKey("default_opponent_elo")
+        val DEFAULT_VARIANT = stringPreferencesKey("default_variant")
+        val HIGHLIGHT_LEGAL_MOVES = booleanPreferencesKey("highlight_legal_moves")
+        val SHOW_LAST_MOVE_HIGHLIGHT = booleanPreferencesKey("show_last_move_highlight")
+        val CONFIRM_MOVE_BEFORE_SENDING = booleanPreferencesKey("confirm_move_before_sending")
+        val BEST_PUZZLE_RUSH_SCORE = intPreferencesKey("best_puzzle_rush_score")
+        val BEST_PUZZLE_SURVIVAL_SCORE = intPreferencesKey("best_puzzle_survival_score")
     }
 
     private fun mapPrefs(prefs: Preferences): UserSettings {
         val legacyDark = prefs[Keys.IS_DARK_THEME] ?: true
         val resolvedAppTheme = AppThemeOption.entries.firstOrNull { it.name == prefs[Keys.APP_THEME] }
             ?: if (legacyDark) AppThemeOption.GRANDMASTER_EMERALD else AppThemeOption.NORDIC_FROST
+        val legacyUseCoord = prefs[Keys.USE_COORDINATE_NOTATION] ?: false
+        val resolvedNotationMode = prefs[Keys.NOTATION_DISPLAY_MODE]
+            ?: if (legacyUseCoord) "COORD" else "SAN"
 
         return UserSettings(
             appTheme = resolvedAppTheme,
@@ -179,7 +207,20 @@ class SettingsDataStore(private val context: Context) {
             bestDailyPuzzleStreak = (prefs[Keys.BEST_DAILY_PUZZLE_STREAK] ?: 0).coerceAtLeast(0),
             lastDailyPuzzleEpochDay = (prefs[Keys.LAST_DAILY_PUZZLE_EPOCH_DAY] ?: 0L).coerceAtLeast(0L),
             dailyPuzzleCompletedEpochDays = decodeEpochDays(prefs[Keys.DAILY_PUZZLE_HISTORY_DAYS]),
-            bestDailyStreakRun = (prefs[Keys.BEST_DAILY_STREAK_RUN] ?: 0).coerceAtLeast(0)
+            bestDailyStreakRun = (prefs[Keys.BEST_DAILY_STREAK_RUN] ?: 0).coerceAtLeast(0),
+            showNotationBar = prefs[Keys.SHOW_NOTATION_BAR] ?: false,
+            useCoordinateNotation = resolvedNotationMode != "SAN",
+            notationDisplayMode = resolvedNotationMode,
+            preferredColor = prefs[Keys.PREFERRED_COLOR] ?: "WHITE",
+            defaultAiSkill = (prefs[Keys.DEFAULT_AI_SKILL] ?: 4).coerceIn(1, 8),
+            defaultOpponentElo = (prefs[Keys.DEFAULT_OPPONENT_ELO] ?: 1400).coerceIn(650, 2400),
+            defaultVariant = GameVariant.entries.firstOrNull { it.name == prefs[Keys.DEFAULT_VARIANT] }
+                ?: GameVariant.STANDARD,
+            highlightLegalMoves = prefs[Keys.HIGHLIGHT_LEGAL_MOVES] ?: true,
+            showLastMoveHighlight = prefs[Keys.SHOW_LAST_MOVE_HIGHLIGHT] ?: true,
+            confirmMoveBeforeSending = prefs[Keys.CONFIRM_MOVE_BEFORE_SENDING] ?: false,
+            bestPuzzleRushScore = (prefs[Keys.BEST_PUZZLE_RUSH_SCORE] ?: 0).coerceAtLeast(0),
+            bestPuzzleSurvivalScore = (prefs[Keys.BEST_PUZZLE_SURVIVAL_SCORE] ?: 0).coerceAtLeast(0)
         )
     }
 
@@ -256,6 +297,18 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.LAST_DAILY_PUZZLE_EPOCH_DAY] = updated.lastDailyPuzzleEpochDay.coerceAtLeast(0L)
             prefs[Keys.DAILY_PUZZLE_HISTORY_DAYS] = encodeEpochDays(updated.dailyPuzzleCompletedEpochDays)
             prefs[Keys.BEST_DAILY_STREAK_RUN] = updated.bestDailyStreakRun.coerceAtLeast(0)
+            prefs[Keys.SHOW_NOTATION_BAR] = updated.showNotationBar
+            prefs[Keys.USE_COORDINATE_NOTATION] = updated.notationDisplayMode != "SAN" || updated.useCoordinateNotation
+            prefs[Keys.NOTATION_DISPLAY_MODE] = updated.notationDisplayMode
+            prefs[Keys.PREFERRED_COLOR] = updated.preferredColor
+            prefs[Keys.DEFAULT_AI_SKILL] = updated.defaultAiSkill.coerceIn(1, 8)
+            prefs[Keys.DEFAULT_OPPONENT_ELO] = updated.defaultOpponentElo.coerceIn(650, 2400)
+            prefs[Keys.DEFAULT_VARIANT] = updated.defaultVariant.name
+            prefs[Keys.HIGHLIGHT_LEGAL_MOVES] = updated.highlightLegalMoves
+            prefs[Keys.SHOW_LAST_MOVE_HIGHLIGHT] = updated.showLastMoveHighlight
+            prefs[Keys.CONFIRM_MOVE_BEFORE_SENDING] = updated.confirmMoveBeforeSending
+            prefs[Keys.BEST_PUZZLE_RUSH_SCORE] = updated.bestPuzzleRushScore.coerceAtLeast(0)
+            prefs[Keys.BEST_PUZZLE_SURVIVAL_SCORE] = updated.bestPuzzleSurvivalScore.coerceAtLeast(0)
         }
     }
 }

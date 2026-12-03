@@ -64,6 +64,8 @@ import com.example.chess.engine.EndgameLibrary
 import com.example.chess.engine.PieceColor
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.ChessBoardView
+import com.example.ui.components.ChessNotationSection
+import com.example.ui.components.EndgameTablebaseCard
 import com.example.ui.components.InteractiveMoveHistoryCard
 import com.example.ui.components.PromotionPickerDialog
 import com.example.ui.theme.ChampionshipGold
@@ -77,7 +79,11 @@ import com.example.ui.viewmodel.EndgameViewModel
 @Composable
 fun EndgameScreen(
     endgameViewModel: EndgameViewModel,
-    settings: UserSettings
+    settings: UserSettings,
+    onToggleNotationBar: (Boolean) -> Unit = {},
+    onToggleShowCoordinates: (Boolean) -> Unit = {},
+    onToggleCoordinateFormat: (Boolean) -> Unit = {},
+    onSelectNotationDisplayMode: ((String) -> Unit)? = null
 ) {
     val state by endgameViewModel.state.collectAsStateWithLifecycle()
 
@@ -278,6 +284,22 @@ fun EndgameScreen(
             }
         }
 
+        // Notation Controls & Move Input
+        item {
+            ChessNotationSection(
+                showNotationBar = settings.showNotationBar,
+                showCoordinates = settings.showCoordinates,
+                useCoordinateNotation = settings.useCoordinateNotation,
+                onToggleNotationBar = onToggleNotationBar,
+                onToggleShowCoordinates = onToggleShowCoordinates,
+                onToggleCoordinateNotation = onToggleCoordinateFormat,
+                onSubmitNotationMove = endgameViewModel::submitNotationMove,
+                isMoveInputEnabled = state.status == EndgameStatus.PLAYING && !state.isDefenderThinking,
+                notationDisplayMode = settings.notationDisplayMode,
+                onSelectNotationDisplayMode = onSelectNotationDisplayMode
+            )
+        }
+
         // Interactive Move History List
         item {
             InteractiveMoveHistoryCard(
@@ -285,8 +307,24 @@ fun EndgameScreen(
                 displayedPly = state.displayedPly,
                 onJumpToPly = endgameViewModel::jumpToMovePly,
                 startingSide = state.boardHistory.firstOrNull()?.sideToMove ?: PieceColor.WHITE,
-                emptyHint = "Tap a piece to begin the endgame drill"
+                emptyHint = "Tap a piece or type notation to begin the endgame drill",
+                uciMoves = state.uciHistory,
+                useCoordinateNotation = settings.useCoordinateNotation,
+                notationDisplayMode = settings.notationDisplayMode
             )
+        }
+
+        // Live Offline Endgame Tablebase Oracle (<= 6 pieces)
+        if (state.tablebaseResult != null || state.isProbingTablebase) {
+            item {
+                EndgameTablebaseCard(
+                    result = state.tablebaseResult,
+                    isProbing = state.isProbingTablebase,
+                    onMoveClick = if (state.status == EndgameStatus.PLAYING && !state.isDefenderThinking) {
+                        endgameViewModel::playTablebaseMove
+                    } else null
+                )
+            }
         }
 
         // Outcome Banners (Win / Stalemate / Draw)

@@ -65,6 +65,7 @@ import kotlinx.coroutines.delay
 fun ChessTimerSheetContent(
     initialTimeControl: TimeControl = TimeControl.PRESETS[4], // 5+0 default
     onPlaySound: (SoundEffect) -> Unit = {},
+    onUpdateCurrentMatchTimer: ((TimeControl) -> Unit)? = null,
     onApplyToNewGame: ((TimeControl) -> Unit)? = null,
     onClose: () -> Unit
 ) {
@@ -317,6 +318,18 @@ fun ChessTimerSheetContent(
             onTap = { tapSidePad(bottomSide) },
             modifier = Modifier.testTag("otb_pad_${bottomSide.name.lowercase()}")
         )
+
+        if (onUpdateCurrentMatchTimer != null) {
+            FilledTonalButton(
+                onClick = {
+                    onUpdateCurrentMatchTimer(selectedTc)
+                    onClose()
+                },
+                modifier = Modifier.fillMaxWidth().testTag("otb_update_active_timer_btn")
+            ) {
+                Text("Update Current Match Clock (${selectedTc.label})")
+            }
+        }
 
         if (onApplyToNewGame != null) {
             Button(
