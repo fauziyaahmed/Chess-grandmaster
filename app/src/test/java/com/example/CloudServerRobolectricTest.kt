@@ -272,4 +272,30 @@ class CloudServerRobolectricTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
     }
+
+    @Test
+    fun `auth screen handles missing or uninitialized Firebase gracefully`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.google.firebase.FirebaseApp.getApps(context).forEach { app ->
+            runCatching { app.delete() }
+        }
+        var unauthenticatedCalled = false
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+        com.example.data.cloud.attemptAutoSignIn(
+            context = context,
+            credentialManager = androidx.credentials.CredentialManager.create(context),
+            onAuthSuccess = {},
+            onUnauthenticated = { unauthenticatedCalled = true },
+            scope = scope
+        )
+        assertTrue(unauthenticatedCalled)
+
+        composeRule.setContent {
+            GrandmasterTheme(darkTheme = true) {
+                com.example.ui.screens.AuthScreen(onAuthSuccess = {})
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("auth_google_signin_btn").performScrollTo().assertIsDisplayed()
+    }
 }

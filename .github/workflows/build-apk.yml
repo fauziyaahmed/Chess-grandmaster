@@ -46,6 +46,12 @@ jobs:
       - name: Run Unit & Robolectric Tests
         run: gradle :app:testDebugUnitTest --console=plain
 
+      - name: Print Unit Test Failure Details
+        if: failure()
+        run: |
+          echo "=== Test Failure Summaries ==="
+          grep -rnE -A 8 "<failure|<error" app/build/test-results/testDebugUnitTest/ || true
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --console=plain
 
