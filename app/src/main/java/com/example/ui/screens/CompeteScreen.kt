@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FastForward
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -51,6 +53,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -87,6 +90,8 @@ import com.example.chess.engine.GameVariant
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PuzzleLibrary
 import com.example.chess.engine.TimeControl
+import com.example.data.cloud.CloudTournament
+import com.example.data.cloud.LeaderboardEntry
 import com.example.data.local.AnnouncementEntity
 import com.example.data.local.ClubMemberEntity
 import com.example.data.local.MatchHistoryEntity
@@ -101,6 +106,7 @@ import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.viewmodel.CloudUiState
 import com.example.ui.viewmodel.GameSetupConfig
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.PlayOpponentMode
@@ -119,7 +125,11 @@ fun CompeteScreen(
     reports: List<ModerationReportEntity>,
     announcements: List<AnnouncementEntity>,
     matches: List<MatchHistoryEntity>,
-    onStartTournamentOrChallengeGame: (GameSetupConfig) -> Unit
+    onStartTournamentOrChallengeGame: (GameSetupConfig) -> Unit,
+    cloudLeaderboard: CloudUiState<List<LeaderboardEntry>>? = null,
+    cloudTournaments: CloudUiState<List<CloudTournament>>? = null,
+    onOpenOnlineLobby: () -> Unit = {},
+    onSyncTournamentToCloud: ((TournamentEntity) -> Unit)? = null
 ) {
     var tab by remember { mutableIntStateOf(0) }
 
@@ -136,11 +146,15 @@ fun CompeteScreen(
                 mainViewModel = mainViewModel,
                 profile = profile,
                 tournaments = tournaments,
-                onPlayTournamentMatch = onStartTournamentOrChallengeGame
+                onPlayTournamentMatch = onStartTournamentOrChallengeGame,
+                cloudTournaments = cloudTournaments,
+                onOpenOnlineLobby = onOpenOnlineLobby,
+                onSyncTournamentToCloud = onSyncTournamentToCloud
             )
             1 -> RankingsTab(
                 profile = profile,
                 clubMembers = clubMembers,
+                cloudLeaderboard = cloudLeaderboard,
                 onChallengePlayer = { member ->
                     onStartTournamentOrChallengeGame(
                         GameSetupConfig(
@@ -188,7 +202,10 @@ private fun TournamentsTab(
     mainViewModel: MainViewModel,
     profile: PlayerProfileEntity,
     tournaments: List<TournamentEntity>,
-    onPlayTournamentMatch: (GameSetupConfig) -> Unit
+    onPlayTournamentMatch: (GameSetupConfig) -> Unit,
+    cloudTournaments: CloudUiState<List<CloudTournament>>? = null,
+    onOpenOnlineLobby: () -> Unit = {},
+    onSyncTournamentToCloud: ((TournamentEntity) -> Unit)? = null
 ) {
     var selectedTournamentId by remember { mutableStateOf<Long?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -217,27 +234,44 @@ private fun TournamentsTab(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Tournament Schedule & Simul Arena", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Multi-player schedules · Win-Based advance · Simultaneous Play & Organize · ${ZoneId.systemDefault().id}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    FilledTonalButton(
-                        onClick = { showCreateDialog = true },
-                        modifier = Modifier.testTag("create_tournament_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Create")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Tournament Schedule & Simul Arena", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Multi-player schedules · Win-Based advance · Simultaneous Play & Organize · ${ZoneId.systemDefault().id}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { showCreateDialog = true },
+                            modifier = Modifier.testTag("create_tournament_btn")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Create")
+                        }
+                        if (cloudTournaments != null) {
+                            Button(
+                                onClick = onOpenOnlineLobby,
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                                modifier = Modifier.testTag("compete_open_online_lobby_btn")
+                            ) {
+                                Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Online 1v1 Lobby")
+                            }
+                        }
                     }
                 }
             }
@@ -326,19 +360,34 @@ private fun TournamentsTab(
                         }
                     }
 
-                    if (t.status != "COMPLETED") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!t.isRegistered) {
-                                Button(
-                                    onClick = {
-                                        selectedTournamentId = t.id
-                                        mainViewModel.toggleTournamentRegistration(t.id)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
-                                ) { Text("Register & Start") }
-                            } else {
-                                OutlinedButton(onClick = { mainViewModel.toggleTournamentRegistration(t.id) }) {
-                                    Text("Withdraw")
+                    if (t.status != "COMPLETED" || onSyncTournamentToCloud != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (t.status != "COMPLETED") {
+                                if (!t.isRegistered) {
+                                    Button(
+                                        onClick = {
+                                            selectedTournamentId = t.id
+                                            mainViewModel.toggleTournamentRegistration(t.id)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
+                                    ) { Text("Register & Start") }
+                                } else {
+                                    OutlinedButton(onClick = { mainViewModel.toggleTournamentRegistration(t.id) }) {
+                                        Text("Withdraw")
+                                    }
+                                }
+                            }
+                            if (onSyncTournamentToCloud != null) {
+                                OutlinedButton(
+                                    onClick = { onSyncTournamentToCloud(t) },
+                                    modifier = Modifier.testTag("sync_tournament_cloud_${t.id}")
+                                ) {
+                                    Icon(Icons.Filled.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Publish Cloud")
                                 }
                             }
                         }
@@ -411,6 +460,92 @@ private fun TournamentsTab(
                             detailSubTab = 3
                         }) {
                             Text("View")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cloudTournaments != null) {
+            item(key = "cloud_tournaments_hdr") {
+                Surface(
+                    color = EmeraldPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("cloud_tournaments_section")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.CloudDone, contentDescription = null, tint = EmeraldPrimary)
+                        Column {
+                            Text("Live Cloud Tournaments (Firestore)", style = MaterialTheme.typography.titleSmall, color = EmeraldPrimary)
+                            Text("Public tournament standings synced across players", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            when (cloudTournaments) {
+                is CloudUiState.Loading -> {
+                    item(key = "cloud_tournaments_loading") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Loading cloud tournaments...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                is CloudUiState.Error -> {
+                    item(key = "cloud_tournaments_error") {
+                        Text(cloudTournaments.message, style = MaterialTheme.typography.bodySmall, color = CrimsonRed)
+                    }
+                }
+                is CloudUiState.Success -> {
+                    if (cloudTournaments.data.isEmpty()) {
+                        item(key = "cloud_tournaments_empty") {
+                            Text(
+                                "No cloud tournaments published yet. Tap \"Publish Cloud\" on any tournament above!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        items(cloudTournaments.data, key = { "cloud_t_${it.docId}" }) { ct ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(ct.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                        Surface(color = ChampionshipGold.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                                            Text(
+                                                text = ct.status,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ChampionshipGold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Host: ${ct.ownerName} · ${ct.systemType} · ${ct.timeControlLabel} · Rd ${ct.currentRound}/${ct.maxRounds}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (ct.topStandings.isNotEmpty()) {
+                                        Text(
+                                            text = "Standings: ${ct.topStandings.take(3).joinToString(" | ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldPrimary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1299,6 +1434,7 @@ private fun CreateTournamentDialog(
 private fun RankingsTab(
     profile: PlayerProfileEntity,
     clubMembers: List<ClubMemberEntity>,
+    cloudLeaderboard: CloudUiState<List<LeaderboardEntry>>? = null,
     onChallengePlayer: (ClubMemberEntity) -> Unit
 ) {
     var formatFilter by remember { mutableStateOf("RAPID") }
@@ -1355,6 +1491,116 @@ private fun RankingsTab(
                         label = { Text(if (code == "WORLD") "Global" else "${CountryFlag.emoji(code)} $code") }
                     )
                 }
+            }
+        }
+
+        if (cloudLeaderboard != null) {
+            item(key = "cloud_lb_hdr") {
+                Surface(
+                    color = EmeraldPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("cloud_leaderboard_section")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Public, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text("Live Global Cloud Leaderboard (Firestore)", style = MaterialTheme.typography.titleSmall, color = EmeraldPrimary)
+                            Text("Real players synced from Firebase server", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            when (cloudLeaderboard) {
+                is CloudUiState.Loading -> {
+                    item(key = "cloud_lb_loading") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Syncing global leaderboard...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                is CloudUiState.Error -> {
+                    item(key = "cloud_lb_error") {
+                        Text(cloudLeaderboard.message, style = MaterialTheme.typography.bodySmall, color = CrimsonRed)
+                    }
+                }
+                is CloudUiState.Success -> {
+                    val sortedCloud = cloudLeaderboard.data
+                        .filter { countryFilter == "WORLD" || it.countryCode.equals(countryFilter, ignoreCase = true) }
+                        .sortedByDescending { entry ->
+                            when (formatFilter) {
+                                "BULLET" -> entry.bulletRating
+                                "BLITZ" -> entry.blitzRating
+                                "CLASSICAL" -> entry.classicalRating
+                                "FISCHER960" -> entry.fischerRating
+                                "PUZZLES" -> entry.puzzleRating
+                                else -> entry.rapidRating
+                            }
+                        }
+                    if (sortedCloud.isEmpty()) {
+                        item(key = "cloud_lb_empty") {
+                            Text(
+                                "No public cloud rankings yet for this filter.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        itemsIndexed(sortedCloud, key = { _, e -> "cloud_lb_${e.uid}" }) { idx, entry ->
+                            val elo = when (formatFilter) {
+                                "BULLET" -> entry.bulletRating
+                                "BLITZ" -> entry.blitzRating
+                                "CLASSICAL" -> entry.classicalRating
+                                "FISCHER960" -> entry.fischerRating
+                                "PUZZLES" -> entry.puzzleRating
+                                else -> entry.rapidRating
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "#${idx + 1}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (idx < 3) ChampionshipGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.width(34.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "${CountryFlag.emoji(entry.countryCode)} ${entry.username}",
+                                                style = MaterialTheme.typography.titleSmall
+                                            )
+                                            Text(
+                                                text = "${entry.totalWins} wins · ${entry.totalMatches} matches",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "$elo",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        color = EmeraldPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "club_lb_divider_hdr") {
+                Spacer(Modifier.height(4.dp))
+                Text("International Club Roster & Bots", style = MaterialTheme.typography.titleSmall, color = ChampionshipGold)
             }
         }
 

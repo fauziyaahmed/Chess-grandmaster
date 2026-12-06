@@ -81,7 +81,8 @@ data class UserSettings(
     val showLastMoveHighlight: Boolean = true,
     val confirmMoveBeforeSending: Boolean = false,
     val bestPuzzleRushScore: Int = 0,
-    val bestPuzzleSurvivalScore: Int = 0
+    val bestPuzzleSurvivalScore: Int = 0,
+    val listedOnLeaderboard: Boolean = true
 ) {
     fun effectiveTimeControl(): TimeControl = if (useCustomTimeDefault) {
         TimeControl.custom(customMinutes, customSeconds, customIncrementSec)
@@ -155,6 +156,7 @@ class SettingsDataStore(private val context: Context) {
         val CONFIRM_MOVE_BEFORE_SENDING = booleanPreferencesKey("confirm_move_before_sending")
         val BEST_PUZZLE_RUSH_SCORE = intPreferencesKey("best_puzzle_rush_score")
         val BEST_PUZZLE_SURVIVAL_SCORE = intPreferencesKey("best_puzzle_survival_score")
+        val LISTED_ON_LEADERBOARD = booleanPreferencesKey("listed_on_leaderboard")
     }
 
     private fun mapPrefs(prefs: Preferences): UserSettings {
@@ -220,7 +222,8 @@ class SettingsDataStore(private val context: Context) {
             showLastMoveHighlight = prefs[Keys.SHOW_LAST_MOVE_HIGHLIGHT] ?: true,
             confirmMoveBeforeSending = prefs[Keys.CONFIRM_MOVE_BEFORE_SENDING] ?: false,
             bestPuzzleRushScore = (prefs[Keys.BEST_PUZZLE_RUSH_SCORE] ?: 0).coerceAtLeast(0),
-            bestPuzzleSurvivalScore = (prefs[Keys.BEST_PUZZLE_SURVIVAL_SCORE] ?: 0).coerceAtLeast(0)
+            bestPuzzleSurvivalScore = (prefs[Keys.BEST_PUZZLE_SURVIVAL_SCORE] ?: 0).coerceAtLeast(0),
+            listedOnLeaderboard = prefs[Keys.LISTED_ON_LEADERBOARD] ?: true
         )
     }
 
@@ -309,6 +312,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.CONFIRM_MOVE_BEFORE_SENDING] = updated.confirmMoveBeforeSending
             prefs[Keys.BEST_PUZZLE_RUSH_SCORE] = updated.bestPuzzleRushScore.coerceAtLeast(0)
             prefs[Keys.BEST_PUZZLE_SURVIVAL_SCORE] = updated.bestPuzzleSurvivalScore.coerceAtLeast(0)
+            prefs[Keys.LISTED_ON_LEADERBOARD] = updated.listedOnLeaderboard
         }
     }
 }

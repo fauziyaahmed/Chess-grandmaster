@@ -80,6 +80,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.chess.coach.CoachVoiceEngine
 import com.example.chess.engine.ChessBoard
 import com.example.chess.engine.GameResult
@@ -87,6 +90,9 @@ import com.example.chess.engine.GameVariant
 import com.example.chess.engine.PieceColor
 import com.example.data.ChessSoundPlayer
 import com.example.data.bluetooth.BluetoothChessManager
+import com.example.data.cloud.FirestoreCloudRepository
+import com.example.data.cloud.authStateFlow
+import com.example.data.cloud.signOutGoogle
 import com.example.data.local.ChessDatabase
 import com.example.data.notifications.ChessMoveNotifier
 import com.example.data.preferences.AccountMode
@@ -97,8 +103,10 @@ import com.example.ui.components.AccountChoiceDialog
 import com.example.ui.components.ArenaBackgroundLayer
 import com.example.ui.components.BluetoothLobbySheet
 import com.example.ui.components.ChessTimerSheetContent
+import com.example.ui.components.OnlineLobbySheet
 import com.example.ui.components.ThemeStudioSheetContent
 import com.example.ui.screens.AnalyzeScreen
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BoardEditorScreen
 import com.example.ui.screens.CompeteScreen
 import com.example.ui.screens.EndgameScreen
@@ -111,12 +119,17 @@ import com.example.ui.theme.ArenaBackgroundPreset
 import com.example.ui.theme.ChampionshipGold
 import com.example.ui.theme.GrandmasterTheme
 import com.example.ui.viewmodel.AnalysisViewModel
+import com.example.ui.viewmodel.CloudChessViewModel
+import com.example.ui.viewmodel.CloudUiState
 import com.example.ui.viewmodel.EndgameViewModel
 import com.example.ui.viewmodel.GameSetupConfig
 import com.example.ui.viewmodel.GameViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.PlayOpponentMode
 import com.example.ui.viewmodel.PuzzleViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 
 object AppRoutes {
     const val HOME = "home"
@@ -158,10 +171,12 @@ class MainActivity : ComponentActivity() {
     private val soundManager by lazy { ChessSoundPlayer() }
     private val moveNotifier by lazy { ChessMoveNotifier(applicationContext) }
     private val settingsStore by lazy { SettingsDataStore(applicationContext) }
+    private val chessRepository by lazy {
+        ChessRepository(ChessDatabase.getInstance(applicationContext).chessDao())
+    }
 
     private val viewModelFactory by lazy {
-        val db = ChessDatabase.getInstance(applicationContext)
-        val repository = ChessRepository(db.chessDao())
+        val repository = chessRepository
 
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -196,6 +211,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
+            runCatching { com.google.firebase.FirebaseApp.initializeApp(this) }
+        }
         if (intent?.getBooleanExtra(ChessMoveNotifier.EXTRA_OPEN_PLAY_ROUTE, false) == true) {
             openPlayFromNotification = true
         }
@@ -227,22 +245,49 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by mainViewModel.settings.collectAsStateWithLifecycle()
+            val firebaseAuth = remember {
+                runCatching {
+                    if (com.google.firebase.FirebaseApp.getApps(applicationContext).isEmpty()) {
+                        com.google.firebase.FirebaseApp.initializeApp(applicationContext)
+                    }
+                    Firebase.auth
+                }.getOrNull()
+            }
+            val currentUser by remember(firebaseAuth) {
+                firebaseAuth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf<FirebaseUser?>(null)
+            }.collectAsStateWithLifecycle(initialValue = firebaseAuth?.currentUser)
+
             GrandmasterTheme(
                 appTheme = settings.appTheme,
                 darkTheme = settings.appTheme.isDark
             ) {
-                GrandmasterAppShell(
-                    mainViewModel = mainViewModel,
-                    gameViewModel = gameViewModel,
-                    puzzleViewModel = puzzleViewModel,
-                    endgameViewModel = endgameViewModel,
-                    analysisViewModel = analysisViewModel,
-                    bluetoothManager = bt,
-                    soundManager = soundManager,
-                    moveNotifier = moveNotifier,
-                    openPlayFromNotification = openPlayFromNotification,
-                    onConsumedNotificationNavigation = { openPlayFromNotification = false }
-                )
+                if (currentUser == null) {
+                    LaunchedEffect(Unit) {
+                        gameViewModel.attachOnlineRoomBridge(
+                            uid = null,
+                            onPushMove = { _, _, _, _, _, _, _, _, _, _ -> },
+                            onFinishRoom = { _, _, _, _ -> }
+                        )
+                    }
+                    AuthScreen(
+                        onAuthSuccess = { }
+                    )
+                } else {
+                    GrandmasterAppShell(
+                        mainViewModel = mainViewModel,
+                        gameViewModel = gameViewModel,
+                        puzzleViewModel = puzzleViewModel,
+                        endgameViewModel = endgameViewModel,
+                        analysisViewModel = analysisViewModel,
+                        bluetoothManager = bt,
+                        soundManager = soundManager,
+                        moveNotifier = moveNotifier,
+                        openPlayFromNotification = openPlayFromNotification,
+                        onConsumedNotificationNavigation = { openPlayFromNotification = false },
+                        currentUser = currentUser,
+                        localRepository = chessRepository
+                    )
+                }
             }
         }
     }
@@ -305,7 +350,9 @@ fun GrandmasterAppShell(
     soundManager: ChessSoundPlayer? = null,
     moveNotifier: ChessMoveNotifier? = null,
     openPlayFromNotification: Boolean = false,
-    onConsumedNotificationNavigation: () -> Unit = {}
+    onConsumedNotificationNavigation: () -> Unit = {},
+    currentUser: FirebaseUser? = null,
+    localRepository: ChessRepository? = null
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -326,9 +373,98 @@ fun GrandmasterAppShell(
     val gameState by gameViewModel.state.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val resolvedBtManager = bluetoothManager ?: remember(context) { BluetoothChessManager(context) }
     val resolvedSoundMgr = soundManager ?: remember { ChessSoundPlayer() }
     val resolvedEndgameVm = endgameViewModel ?: remember { EndgameViewModel(resolvedSoundMgr) }
+    val resolvedLocalRepo = localRepository ?: remember(context) {
+        ChessRepository(ChessDatabase.getInstance(context).chessDao())
+    }
+    val cloudRepo = remember(context, currentUser?.uid) {
+        currentUser?.let { FirestoreCloudRepository(context) }
+    }
+    val cloudVm: CloudChessViewModel? = if (currentUser != null && cloudRepo != null) {
+        viewModel(
+            key = "cloud_${currentUser.uid}",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return CloudChessViewModel(
+                        cloudRepo = cloudRepo,
+                        localRepo = resolvedLocalRepo,
+                        currentUserId = currentUser.uid
+                    ) as T
+                }
+            }
+        )
+    } else null
+
+    val cloudMatchesState = cloudVm?.cloudMatchesState?.collectAsStateWithLifecycle()?.value
+    val leaderboardState = cloudVm?.leaderboardState?.collectAsStateWithLifecycle()?.value
+    val openRoomsState = cloudVm?.openRoomsState?.collectAsStateWithLifecycle()?.value
+    val myRoomsState = cloudVm?.myRoomsState?.collectAsStateWithLifecycle()?.value
+    val cloudTournamentsState = cloudVm?.cloudTournamentsState?.collectAsStateWithLifecycle()?.value
+    val activeRoomState = cloudVm?.activeRoomState?.collectAsStateWithLifecycle()?.value
+    val cloudSyncNotice = cloudVm?.syncNotice?.collectAsStateWithLifecycle()?.value ?: ""
+    val isCloudSyncing = cloudVm?.isSyncing?.collectAsStateWithLifecycle()?.value ?: false
+    val roomActionError = cloudVm?.roomActionError?.collectAsStateWithLifecycle()?.value
+    val isRoomBusy = cloudVm?.isRoomBusy?.collectAsStateWithLifecycle()?.value ?: false
+
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var lastSyncedMatchDigestMap by remember(currentUser?.uid) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    val cloudMatchDigestById = remember(cloudMatchesState) {
+        val list = (cloudMatchesState as? CloudUiState.Success)?.data ?: emptyList()
+        list.associate { it.localMatchId to "${it.result}|${it.moveCount}|${it.favourite}|${it.termination}" }
+    }
+    val cloudSyncedMatchCount = (cloudMatchesState as? CloudUiState.Success)?.data?.size ?: 0
+
+    LaunchedEffect(cloudVm, currentUser?.uid) {
+        if (cloudVm != null && currentUser != null) {
+            gameViewModel.attachOnlineRoomBridge(
+                uid = currentUser.uid,
+                onPushMove = { roomId, nextFen, uciCsv, sanCsv, nextTurn, wMs, bMs, result, term, winnerUid ->
+                    cloudVm.pushOnlineMove(roomId, nextFen, uciCsv, sanCsv, nextTurn, wMs, bMs, result, term, winnerUid)
+                },
+                onFinishRoom = { roomId, result, term, winnerUid ->
+                    cloudVm.finishOnlineRoom(roomId, result, term, winnerUid)
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(activeRoomState, currentUser?.uid) {
+        val room = (activeRoomState as? CloudUiState.Success)?.data
+        val uid = currentUser?.uid
+        if (room != null && uid != null) {
+            gameViewModel.onOnlineRoomSnapshotUpdated(room, uid)
+        }
+    }
+
+    LaunchedEffect(cloudVm, profile, settings.listedOnLeaderboard) {
+        cloudVm?.syncProfileNow(profile, settings.listedOnLeaderboard)
+    }
+
+    LaunchedEffect(cloudVm, allMatches, cloudMatchesState) {
+        if (cloudVm == null || cloudMatchesState !is CloudUiState.Success) return@LaunchedEffect
+        allMatches.take(15).forEach { match ->
+            val sig = "${match.result}|${match.moveCount}|${match.isFavourite}|${match.termination}"
+            if (cloudMatchDigestById[match.id] != sig && lastSyncedMatchDigestMap[match.id] != sig) {
+                cloudVm.syncSingleMatch(match)
+                lastSyncedMatchDigestMap = lastSyncedMatchDigestMap + (match.id to sig)
+            }
+        }
+    }
+
+    val performGoogleSignOut: () -> Unit = {
+        signOutGoogle(
+            credentialManager = credentialManager,
+            scope = coroutineScope,
+            onBeforeSignOut = {
+                cloudVm?.selectRoomForPlay(null)
+            }
+        )
+    }
+
     LaunchedEffect(resolvedBtManager, moveNotifier) {
         gameViewModel.attachPlatformServices(resolvedBtManager, null, moveNotifier)
     }
@@ -363,6 +499,7 @@ fun GrandmasterAppShell(
 
     var showThemeStudioSheet by remember { mutableStateOf(false) }
     var showBluetoothLobbySheet by remember { mutableStateOf(false) }
+    var showOnlineLobbySheet by remember { mutableStateOf(false) }
     var showChessTimerSheet by remember { mutableStateOf(false) }
     var themeStudioInitialTab by remember { mutableIntStateOf(0) }
     var boardEditorSeedFen by remember { mutableStateOf(ChessBoard.STANDARD_FEN) }
@@ -640,6 +777,7 @@ fun GrandmasterAppShell(
                                 onDeleteMatch = { matchId ->
                                     mainViewModel.deleteMatch(matchId)
                                     gameViewModel.detachDeletedMatch(matchId)
+                                    cloudVm?.deleteCloudMatch(matchId)
                                 },
                                 onSaveTimeControlPreference = mainViewModel::saveTimeControlPreference,
                                 onSetCoachDavidDefault = mainViewModel::setCoachDavidDefault,
@@ -674,7 +812,10 @@ fun GrandmasterAppShell(
                                     navigateTo(AppRoutes.BOARD_EDITOR)
                                 },
                                 onOpenPuzzlesHub = { navigateTo(AppRoutes.PUZZLES) },
-                                tournaments = tournaments
+                                tournaments = tournaments,
+                                onOpenOnlineLobby = { showOnlineLobbySheet = true },
+                                isCloudConnected = currentUser != null,
+                                cloudSyncStatus = cloudSyncNotice
                             )
                         }
 
@@ -709,7 +850,8 @@ fun GrandmasterAppShell(
                                     if (analysisViewModel.importAndReviewFen(fen)) {
                                         navigateTo(AppRoutes.ANALYZE)
                                     }
-                                }
+                                },
+                                onOpenOnlineLobby = { showOnlineLobbySheet = true }
                             )
                         }
 
@@ -779,7 +921,13 @@ fun GrandmasterAppShell(
                                 onStartTournamentOrChallengeGame = { config ->
                                     gameViewModel.startNewGame(config)
                                     navigateTo(AppRoutes.PLAY)
-                                }
+                                },
+                                cloudLeaderboard = leaderboardState,
+                                cloudTournaments = cloudTournamentsState,
+                                onOpenOnlineLobby = { showOnlineLobbySheet = true },
+                                onSyncTournamentToCloud = if (cloudVm != null) {
+                                    { tournament -> cloudVm.syncTournament(profile.username, tournament) }
+                                } else null
                             )
                         }
 
@@ -866,10 +1014,29 @@ fun GrandmasterAppShell(
                                 onDeleteMatch = { matchId ->
                                     mainViewModel.deleteMatch(matchId)
                                     gameViewModel.detachDeletedMatch(matchId)
+                                    cloudVm?.deleteCloudMatch(matchId)
                                 },
                                 onOpenThemeStudio = { tabIdx -> openThemeStudio(tabIdx) },
                                 onPreviewSound = { eff -> resolvedSoundMgr.preview(eff) },
-                                puzzleAttempts = puzzleAttempts
+                                puzzleAttempts = puzzleAttempts,
+                                cloudUserEmail = currentUser?.email,
+                                cloudUserUid = currentUser?.uid,
+                                cloudSyncNotice = cloudSyncNotice,
+                                isCloudSyncing = isCloudSyncing,
+                                cloudSyncedMatchCount = cloudSyncedMatchCount,
+                                onToggleLeaderboardListing = { listed ->
+                                    mainViewModel.setListedOnLeaderboard(listed)
+                                    cloudVm?.syncProfileNow(profile, listed)
+                                },
+                                onBackupNow = {
+                                    cloudVm?.forceFullBackup(
+                                        profile = profile,
+                                        matches = allMatches,
+                                        tournaments = tournaments,
+                                        listedOnLeaderboard = settings.listedOnLeaderboard
+                                    )
+                                },
+                                onSignOutGoogle = if (currentUser != null) performGoogleSignOut else null
                             )
                         }
                     }
@@ -983,7 +1150,58 @@ fun GrandmasterAppShell(
         }
     }
 
-    if (settings.accountMode == AccountMode.UNDECIDED) {
+    if (showOnlineLobbySheet && cloudVm != null && currentUser != null) {
+        ModalBottomSheet(onDismissRequest = { showOnlineLobbySheet = false }) {
+            OnlineLobbySheet(
+                currentUserId = currentUser.uid,
+                playerName = profile.username,
+                playerRating = profile.rapidRating,
+                defaultTimeControl = settings.effectiveTimeControl(),
+                openRoomsState = openRoomsState ?: CloudUiState.Loading,
+                myRoomsState = myRoomsState ?: CloudUiState.Loading,
+                isBusy = isRoomBusy,
+                errorMessage = roomActionError,
+                onCreateRoom = { variant, pos, tc, hostColor ->
+                    cloudVm.createOnlineRoom(
+                        hostName = profile.username,
+                        hostRating = profile.rapidRating,
+                        variant = variant,
+                        chess960Pos = pos,
+                        timeControl = tc,
+                        hostColor = hostColor
+                    ) { room ->
+                        showOnlineLobbySheet = false
+                        gameViewModel.startOnlineRoomMatch(room, currentUser.uid, settings.coachDavidDefault)
+                        navigateTo(AppRoutes.PLAY)
+                    }
+                },
+                onJoinRoom = { code ->
+                    cloudVm.joinOnlineRoom(
+                        roomCode = code,
+                        guestName = profile.username,
+                        guestRating = profile.rapidRating
+                    ) { room ->
+                        showOnlineLobbySheet = false
+                        gameViewModel.startOnlineRoomMatch(room, currentUser.uid, settings.coachDavidDefault)
+                        navigateTo(AppRoutes.PLAY)
+                    }
+                },
+                onResumeRoom = { room ->
+                    cloudVm.selectRoomForPlay(room.safeRoomId)
+                    showOnlineLobbySheet = false
+                    gameViewModel.startOnlineRoomMatch(room, currentUser.uid, settings.coachDavidDefault)
+                    navigateTo(AppRoutes.PLAY)
+                },
+                onCancelWaitingRoom = { roomId ->
+                    cloudVm.cancelWaitingRoom(roomId)
+                },
+                onDismissError = { cloudVm.clearRoomError() },
+                onClose = { showOnlineLobbySheet = false }
+            )
+        }
+    }
+
+    if (currentUser == null && settings.accountMode == AccountMode.UNDECIDED) {
         AccountChoiceDialog(
             currentUsername = profile.username,
             googleNotice = googleAuthNotice,

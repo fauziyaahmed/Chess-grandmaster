@@ -63,6 +63,7 @@ enum class PlayOpponentMode(val label: String) {
     VS_AI("vs Engine AI"),
     PASS_AND_PLAY("Pass & Play Friend"),
     BLUETOOTH_FRIEND("Bluetooth Friend"),
+    ONLINE_FIRESTORE("Online 1v1 Cloud"),
     SPECTATOR("Spectate AI Clash"),
     TOURNAMENT("Tournament Round")
 }
@@ -84,7 +85,9 @@ data class GameSetupConfig(
     val initialFen: String? = null,
     val initialSanMoves: List<String> = emptyList(),
     val initialWhiteTimeMs: Long? = null,
-    val initialBlackTimeMs: Long? = null
+    val initialBlackTimeMs: Long? = null,
+    val onlineRoomId: String? = null,
+    val onlineOpponentUid: String? = null
 )
 
 data class ChatMessage(
@@ -180,7 +183,10 @@ data class ActiveGameState(
     val openingExplorerPosition: OpeningExplorerPosition? = null,
     val isClockPaused: Boolean = false,
     val isCurrentMatchFavourite: Boolean = false,
-    val pendingConfirmMove: Move? = null
+    val pendingConfirmMove: Move? = null,
+    // Online 1v1 Cloud Room state
+    val onlineRoomCode: String? = null,
+    val onlineRoomStatus: String? = null
 ) {
     val displayedPly: Int
         get() = (reviewPly ?: sanHistory.size).coerceIn(0, (boardHistory.size - 1).coerceAtLeast(0))
@@ -245,6 +251,30 @@ class GameViewModel(
     private var chessMoveNotifier: ChessMoveNotifier = moveNotifier ?: ChessMoveNotifier()
     private val ruleIdSeq = AtomicLong(1L)
 
+    private var currentOnlineUid: String? = null
+    private var onPushOnlineMove: (
+        (
+            roomId: String,
+            nextFen: String,
+            movesUciCsv: String,
+            movesSanCsv: String,
+            nextTurnColor: String,
+            whiteTimeMs: Long,
+            blackTimeMs: Long,
+            result: GameResult,
+            termination: String,
+            winnerUid: String
+        ) -> Unit
+    )? = null
+    private var onFinishOnlineRoom: (
+        (
+            roomId: String,
+            result: GameResult,
+            termination: String,
+            winnerUid: String
+        ) -> Unit
+    )? = null
+
     init {
         initializeOrRestoreSession()
     }
@@ -300,6 +330,32 @@ class GameViewModel(
                 }
             }
         }
+    }
+
+    fun attachOnlineRoomBridge(
+        uid: String?,
+        onPushMove: (
+            roomId: String,
+            nextFen: String,
+            movesUciCsv: String,
+            movesSanCsv: String,
+            nextTurnColor: String,
+            whiteTimeMs: Long,
+            blackTimeMs: Long,
+            result: GameResult,
+            termination: String,
+            winnerUid: String
+        ) -> Unit,
+        onFinishRoom: (
+            roomId: String,
+            result: GameResult,
+            termination: String,
+            winnerUid: String
+        ) -> Unit
+    ) {
+        currentOnlineUid = uid
+        onPushOnlineMove = onPushMove
+        onFinishOnlineRoom = onFinishRoom
     }
 
     fun syncPreferences(
@@ -561,7 +617,10 @@ class GameViewModel(
 
             val humanSide: PieceColor? = when (config.opponentMode) {
                 PlayOpponentMode.PASS_AND_PLAY, PlayOpponentMode.SPECTATOR -> null
-                PlayOpponentMode.VS_AI, PlayOpponentMode.TOURNAMENT, PlayOpponentMode.BLUETOOTH_FRIEND ->
+                PlayOpponentMode.VS_AI,
+                PlayOpponentMode.TOURNAMENT,
+                PlayOpponentMode.BLUETOOTH_FRIEND,
+                PlayOpponentMode.ONLINE_FIRESTORE ->
                     config.chosenColor ?: if (Random.nextBoolean()) PieceColor.WHITE else PieceColor.BLACK
             }
 
@@ -570,11 +629,14 @@ class GameViewModel(
             val formatGames = gamesForFormat(profile, formatKey)
 
             val oppElo = config.customOpponentRating ?: when (config.opponentMode) {
-                PlayOpponentMode.BLUETOOTH_FRIEND, PlayOpponentMode.PASS_AND_PLAY -> playerRating
+                PlayOpponentMode.BLUETOOTH_FRIEND,
+                PlayOpponentMode.ONLINE_FIRESTORE,
+                PlayOpponentMode.PASS_AND_PLAY -> playerRating
                 else -> RatingCalculator.eloForSkillLevel(config.aiSkillLevel)
             }
             val oppTitle = config.customOpponentName ?: when (config.opponentMode) {
                 PlayOpponentMode.BLUETOOTH_FRIEND -> _state.value.btPeerName ?: "Bluetooth Friend"
+                PlayOpponentMode.ONLINE_FIRESTORE -> "Online Challenger"
                 PlayOpponentMode.PASS_AND_PLAY -> "Local Friend"
                 else -> "Grandmaster AI Lv.${config.aiSkillLevel}"
             }
@@ -582,7 +644,10 @@ class GameViewModel(
             val (wName, bName, wRating, bRating) = when (config.opponentMode) {
                 PlayOpponentMode.PASS_AND_PLAY -> listOf(profile.username, oppTitle, playerRating.toString(), oppElo.toString())
                 PlayOpponentMode.SPECTATOR -> listOf("AlphaEngine A", "AlphaEngine B", "2250", "2250")
-                PlayOpponentMode.VS_AI, PlayOpponentMode.TOURNAMENT, PlayOpponentMode.BLUETOOTH_FRIEND -> {
+                PlayOpponentMode.VS_AI,
+                PlayOpponentMode.TOURNAMENT,
+                PlayOpponentMode.BLUETOOTH_FRIEND,
+                PlayOpponentMode.ONLINE_FIRESTORE -> {
                     if (humanSide == PieceColor.WHITE) {
                         listOf(profile.username, oppTitle, playerRating.toString(), oppElo.toString())
                     } else {
@@ -684,6 +749,12 @@ class GameViewModel(
                     liveAnalyzedMoves = emptyList(),
                     isClockPaused = false,
                     blindfoldHidePieces = false,
+                    onlineRoomCode = if (config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE) {
+                        config.onlineRoomId ?: prev.onlineRoomCode
+                    } else null,
+                    onlineRoomStatus = if (config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE) {
+                        if (config.onlineOpponentUid.isNullOrBlank()) "waiting" else "active"
+                    } else null,
                     blindAnnouncement = if (config.isBlindMode) {
                         val sideLabel = if (humanSide == PieceColor.BLACK) "Black" else "White"
                         "Blind Audio Chess started. You play $sideLabel against $oppTitle. Use Voice Move, Piece Selector, or tap any square to hear it."
@@ -698,6 +769,12 @@ class GameViewModel(
                                     "Tournament Table live (${config.variant.displayName}, ${config.timeControl.label})."
                                 config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND ->
                                     "Bluetooth match live (${config.variant.displayName}, ${config.timeControl.label})."
+                                config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE ->
+                                    if (config.onlineOpponentUid.isNullOrBlank()) {
+                                        "Online 1v1 Room ${config.onlineRoomId ?: ""} created. Share code with a friend!"
+                                    } else {
+                                        "Online 1v1 Room ${config.onlineRoomId ?: ""} connected (${config.variant.displayName}, ${config.timeControl.label})."
+                                    }
                                 config.variant == GameVariant.FISCHER960 ->
                                     "Chess960 Position #$pos960 initialized. Arrows show castling targets until you castle!"
                                 else ->
@@ -965,13 +1042,19 @@ class GameViewModel(
                 if (cur.config.timeControl.isUntimed || cur.isClockPaused) {
                     continue
                 }
+                if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE && cur.onlineRoomStatus == "waiting") {
+                    continue
+                }
                 if (cur.sanHistory.isEmpty() && cur.config.opponentMode != PlayOpponentMode.SPECTATOR) {
                     continue
                 }
 
-                // Pause human clock while minimized/using other apps (non-Bluetooth) so returning never insta-timeouts
+                // Pause human clock while minimized/using other apps (non-Bluetooth / non-Online) so returning never insta-timeouts
                 val isHumanTurn = cur.playerSide == null || cur.board.sideToMove == cur.playerSide
-                if (!isAppInForeground && isHumanTurn && cur.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND) {
+                if (!isAppInForeground && isHumanTurn &&
+                    cur.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND &&
+                    cur.config.opponentMode != PlayOpponentMode.ONLINE_FIRESTORE
+                ) {
                     continue
                 }
 
@@ -1045,6 +1128,10 @@ class GameViewModel(
         }
         if (live.pendingPromotion != null) return
         if (live.config.opponentMode == PlayOpponentMode.SPECTATOR) return
+        if (live.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE && live.onlineRoomStatus == "waiting") {
+            _state.update { it.copy(statusMessage = "Waiting for opponent to join room ${live.onlineRoomCode ?: ""}...") }
+            return
+        }
         if (live.playerSide != null && live.board.sideToMove != live.playerSide) return
 
         val piece = live.board.pieceAt(fromSq) ?: return
@@ -1096,6 +1183,10 @@ class GameViewModel(
         }
         if (cur.pendingPromotion != null) return
         if (cur.config.opponentMode == PlayOpponentMode.SPECTATOR) return
+        if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE && cur.onlineRoomStatus == "waiting") {
+            _state.update { it.copy(statusMessage = "Waiting for opponent to join room ${cur.onlineRoomCode ?: ""}...") }
+            return
+        }
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return
 
         val selected = cur.selectedSquare
@@ -1341,6 +1432,32 @@ class GameViewModel(
             bluetoothManager?.sendPacket(BtPacket.MoveSync(move.toUci(), nextWhiteMs, nextBlackMs))
         }
 
+        // Push to Cloud Firestore if this was our local move in ONLINE_FIRESTORE mode
+        if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE && !isRemoteMove) {
+            val roomId = cur.config.onlineRoomId
+            if (!roomId.isNullOrBlank()) {
+                val winnerUid = when {
+                    termResult == GameResult.WHITE_WIN ->
+                        if (cur.playerSide == PieceColor.WHITE) (currentOnlineUid ?: "") else (cur.config.onlineOpponentUid ?: "")
+                    termResult == GameResult.BLACK_WIN ->
+                        if (cur.playerSide == PieceColor.BLACK) (currentOnlineUid ?: "") else (cur.config.onlineOpponentUid ?: "")
+                    else -> ""
+                }
+                onPushOnlineMove?.invoke(
+                    roomId,
+                    nextBoard.toFen(),
+                    (cur.moveUciHistory + move.toUci()).joinToString("|"),
+                    newSanHistory.joinToString("|"),
+                    nextBoard.sideToMove.name,
+                    nextWhiteMs,
+                    nextBlackMs,
+                    termResult,
+                    if (termResult == GameResult.IN_PROGRESS) "" else termReason.label,
+                    winnerUid
+                )
+            }
+        }
+
         val wasHumanMove = cur.playerSide == null || boardBefore.sideToMove == cur.playerSide
         if (cur.config.coachDavidEnabled && wasHumanMove && !cur.config.isBlindMode) {
             triggerCoachMoveFeedback(boardBefore, nextBoard, move, san, newSanHistory, cur.playerSide)
@@ -1351,7 +1468,12 @@ class GameViewModel(
         }
 
         if (termResult != GameResult.IN_PROGRESS) {
-            finishGame(termResult, termReason, playEndSound = false)
+            finishGame(
+                result = termResult,
+                reason = termReason,
+                playEndSound = false,
+                skipOnlineNotify = true
+            )
             return
         }
 
@@ -1617,6 +1739,7 @@ class GameViewModel(
         if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused || cur.isReviewingHistory) return false
         if (cur.config.opponentMode == PlayOpponentMode.TOURNAMENT ||
             cur.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND ||
+            cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE ||
             cur.config.opponentMode == PlayOpponentMode.SPECTATOR
         ) return false
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return false
@@ -1811,6 +1934,7 @@ class GameViewModel(
     fun submitSpokenOrTypedMove(transcript: String): Boolean {
         val cur = _state.value
         if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused) return false
+        if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE && cur.onlineRoomStatus == "waiting") return false
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return false
         val move = VoiceMoveParser.parseSpokenMove(transcript, cur.board)
         if (move != null) {
@@ -1827,6 +1951,10 @@ class GameViewModel(
         val cur = _state.value
         if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused || cur.isReviewingHistory) return false
         if (cur.config.opponentMode == PlayOpponentMode.SPECTATOR) return false
+        if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE && cur.onlineRoomStatus == "waiting") {
+            _state.update { it.copy(statusMessage = "Waiting for opponent to join room ${cur.onlineRoomCode ?: ""}...") }
+            return false
+        }
         if (cur.playerSide != null && cur.board.sideToMove != cur.playerSide) return false
         val move = VoiceMoveParser.parseSpokenMove(rawInput, cur.board)
         if (move != null) {
@@ -2014,6 +2142,136 @@ class GameViewModel(
         }
     }
 
+    // --- Online 1v1 Cloud Room Sync ---
+
+    fun startOnlineRoomMatch(
+        room: com.example.data.cloud.OnlineMatchRoom,
+        currentUid: String,
+        coachEnabled: Boolean = false
+    ) {
+        currentOnlineUid = currentUid
+        val isHost = room.hostUid == currentUid
+        val hostColor = if (room.hostColor == "BLACK") PieceColor.BLACK else PieceColor.WHITE
+        val mySide = if (isHost) hostColor else hostColor.opposite()
+        val opponentName = if (isHost) {
+            room.guestName.ifBlank { "Waiting for challenger..." }
+        } else {
+            room.hostName.ifBlank { "Online Host" }
+        }
+        val opponentRating = (if (isHost) {
+            if (room.guestRating > 0L) room.guestRating else room.hostRating
+        } else {
+            room.hostRating
+        }).toInt().coerceIn(400, 3500)
+        val opponentUid = if (isHost) room.guestUid.ifBlank { null } else room.hostUid
+        val variant = if (room.variant == GameVariant.FISCHER960.name) GameVariant.FISCHER960 else GameVariant.STANDARD
+        val tc = TimeControl.fromLabel(room.timeControlLabel)
+        val existingSans = room.movesSanCsv.split("|").filter { it.isNotBlank() }
+
+        startNewGame(
+            GameSetupConfig(
+                opponentMode = PlayOpponentMode.ONLINE_FIRESTORE,
+                variant = variant,
+                timeControl = tc,
+                chosenColor = mySide,
+                chess960Position = room.chess960Position.toInt(),
+                customOpponentName = opponentName,
+                customOpponentRating = opponentRating,
+                coachDavidEnabled = coachEnabled,
+                isRated = room.guestUid.isNotBlank(),
+                initialFen = room.startFen.takeIf { it != ChessBoard.STANDARD_FEN && variant != GameVariant.FISCHER960 },
+                initialSanMoves = existingSans,
+                initialWhiteTimeMs = if (tc.isUntimed) 0L else room.whiteTimeMs,
+                initialBlackTimeMs = if (tc.isUntimed) 0L else room.blackTimeMs,
+                onlineRoomId = room.safeRoomId,
+                onlineOpponentUid = opponentUid
+            )
+        )
+    }
+
+    fun onOnlineRoomSnapshotUpdated(
+        room: com.example.data.cloud.OnlineMatchRoom,
+        currentUid: String
+    ) {
+        val cur = _state.value
+        if (cur.config.opponentMode != PlayOpponentMode.ONLINE_FIRESTORE) return
+        if (cur.config.onlineRoomId != room.safeRoomId) return
+
+        val isHost = room.hostUid == currentUid
+        val oppUid = if (isHost) room.guestUid.ifBlank { null } else room.hostUid
+        val oppName = if (isHost) {
+            room.guestName.ifBlank { "Waiting for challenger..." }
+        } else {
+            room.hostName.ifBlank { "Online Host" }
+        }
+        val oppRating = (if (isHost) {
+            if (room.guestRating > 0L) room.guestRating else room.hostRating
+        } else {
+            room.hostRating
+        }).toInt().coerceIn(400, 3500)
+
+        val wasWaiting = cur.onlineRoomStatus == "waiting"
+        if (cur.onlineRoomStatus != room.status ||
+            cur.config.onlineOpponentUid != oppUid ||
+            (room.guestUid.isNotBlank() && cur.config.customOpponentName != oppName)
+        ) {
+            _state.update { prev ->
+                val isWhiteOpp = prev.playerSide == PieceColor.BLACK
+                prev.copy(
+                    config = prev.config.copy(
+                        customOpponentName = oppName,
+                        customOpponentRating = oppRating,
+                        onlineOpponentUid = oppUid,
+                        isRated = room.guestUid.isNotBlank()
+                    ),
+                    whiteName = if (isWhiteOpp) oppName else prev.whiteName,
+                    blackName = if (!isWhiteOpp) oppName else prev.blackName,
+                    whiteRating = if (isWhiteOpp) oppRating else prev.whiteRating,
+                    blackRating = if (!isWhiteOpp) oppRating else prev.blackRating,
+                    onlineRoomCode = room.roomCode,
+                    onlineRoomStatus = room.status,
+                    statusMessage = if (wasWaiting && room.status == "active" && room.guestName.isNotBlank()) {
+                        "${room.guestName} joined room ${room.roomCode}! Game is live."
+                    } else prev.statusMessage
+                )
+            }
+        }
+
+        // Apply any remote moves not yet in local history
+        val roomUcis = room.movesUciCsv.split("|").filter { it.isNotBlank() }
+        if (roomUcis.size > _state.value.moveUciHistory.size && _state.value.result == GameResult.IN_PROGRESS) {
+            val startIdx = _state.value.moveUciHistory.size
+            for (i in startIdx until roomUcis.size) {
+                val liveState = _state.value
+                if (liveState.result != GameResult.IN_PROGRESS) break
+                val targetUci = roomUcis[i]
+                val move = liveState.board.generateLegalMoves().firstOrNull { it.toUci() == targetUci } ?: break
+                val isFinalMove = (i == roomUcis.lastIndex)
+                executeMove(
+                    move = move,
+                    isRemoteMove = true,
+                    syncedWhiteMs = if (isFinalMove && !liveState.config.timeControl.isUntimed) room.whiteTimeMs else null,
+                    syncedBlackMs = if (isFinalMove && !liveState.config.timeControl.isUntimed) room.blackTimeMs else null
+                )
+            }
+        }
+
+        // Handle remote resignation / timeout / draw termination
+        val afterMoves = _state.value
+        if (room.status == "finished" && afterMoves.result == GameResult.IN_PROGRESS && room.result != "IN_PROGRESS") {
+            val remoteResult = enumValues<GameResult>().firstOrNull { it.name == room.result } ?: GameResult.DRAW
+            val remoteReason = TerminationReason.entries.firstOrNull { it.label == room.termination }
+                ?: if (remoteResult == GameResult.DRAW) TerminationReason.AGREED_DRAW else TerminationReason.RESIGNATION
+            finishGame(
+                result = remoteResult,
+                reason = remoteReason,
+                skipBtNotify = true,
+                playEndSound = true,
+                skipOnlineNotify = true
+            )
+        }
+    }
+
     // --- Persistence & Match Control ---
 
     fun saveGameToHistoryNow() {
@@ -2079,7 +2337,9 @@ class GameViewModel(
         val cur = _state.value
         if (cur.result != GameResult.IN_PROGRESS || cur.isClockPaused) return
         val shouldAiMove = when (cur.config.opponentMode) {
-            PlayOpponentMode.PASS_AND_PLAY, PlayOpponentMode.BLUETOOTH_FRIEND -> false
+            PlayOpponentMode.PASS_AND_PLAY,
+            PlayOpponentMode.BLUETOOTH_FRIEND,
+            PlayOpponentMode.ONLINE_FIRESTORE -> false
             PlayOpponentMode.SPECTATOR -> true
             PlayOpponentMode.VS_AI, PlayOpponentMode.TOURNAMENT -> cur.board.sideToMove != cur.playerSide
         }
@@ -2118,7 +2378,12 @@ class GameViewModel(
             val sender = if (cur.playerSide == PieceColor.WHITE) cur.whiteName else cur.blackName
             bluetoothManager?.sendPacket(BtPacket.ResignSync(sender))
         }
-        finishGame(winner, TerminationReason.RESIGNATION, skipBtNotify = true)
+        finishGame(
+            result = winner,
+            reason = TerminationReason.RESIGNATION,
+            skipBtNotify = true,
+            skipOnlineNotify = false
+        )
     }
 
     fun offerDraw() {
@@ -2133,6 +2398,10 @@ class GameViewModel(
         if (cur.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND) {
             bluetoothManager?.sendPacket(BtPacket.DrawOfferSync)
             _state.update { it.copy(statusMessage = "Draw offer sent to friend...") }
+            return
+        }
+        if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE) {
+            _state.update { it.copy(statusMessage = "Online Cloud rooms finish on checkmate, stalemate, timeout, or resignation.") }
             return
         }
         viewModelScope.launch {
@@ -2163,7 +2432,10 @@ class GameViewModel(
     fun requestTakeback() {
         val cur = _state.value
         if (cur.result != GameResult.IN_PROGRESS) return
-        if (cur.config.opponentMode == PlayOpponentMode.TOURNAMENT || cur.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND) {
+        if (cur.config.opponentMode == PlayOpponentMode.TOURNAMENT ||
+            cur.config.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND ||
+            cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE
+        ) {
             _state.update { it.copy(statusMessage = "Takebacks disabled in ${cur.config.opponentMode.label}") }
             return
         }
@@ -2405,7 +2677,8 @@ class GameViewModel(
         result: GameResult,
         reason: TerminationReason,
         skipBtNotify: Boolean = false,
-        playEndSound: Boolean = true
+        playEndSound: Boolean = true,
+        skipOnlineNotify: Boolean = false
     ) {
         clockJob?.cancel()
         aiJob?.cancel()
@@ -2436,6 +2709,19 @@ class GameViewModel(
             val sender = if (cur.playerSide == PieceColor.WHITE) cur.whiteName else cur.blackName
             bluetoothManager?.sendPacket(BtPacket.ResignSync(sender))
         }
+        if (!skipOnlineNotify && cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE) {
+            val roomId = cur.config.onlineRoomId
+            if (!roomId.isNullOrBlank()) {
+                val winnerUid = when {
+                    result == GameResult.WHITE_WIN ->
+                        if (cur.playerSide == PieceColor.WHITE) (currentOnlineUid ?: "") else (cur.config.onlineOpponentUid ?: "")
+                    result == GameResult.BLACK_WIN ->
+                        if (cur.playerSide == PieceColor.BLACK) (currentOnlineUid ?: "") else (cur.config.onlineOpponentUid ?: "")
+                    else -> ""
+                }
+                onFinishOnlineRoom?.invoke(roomId, result, reason.label, winnerUid)
+            }
+        }
 
         _state.update {
             it.copy(
@@ -2444,6 +2730,7 @@ class GameViewModel(
                 isAiThinking = false,
                 castleGuides = emptyList(),
                 conditionalMoves = emptyList(),
+                onlineRoomStatus = if (cur.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE) "finished" else it.onlineRoomStatus,
                 statusMessage = "${result.displayLabel} · ${reason.label}"
             )
         }
@@ -2548,6 +2835,7 @@ class GameViewModel(
             event = when (cur.config.opponentMode) {
                 PlayOpponentMode.TOURNAMENT -> "Grandmaster Tournament"
                 PlayOpponentMode.BLUETOOTH_FRIEND -> "Grandmaster Bluetooth Match"
+                PlayOpponentMode.ONLINE_FIRESTORE -> "Grandmaster Online 1v1"
                 else -> if (isRated) "Grandmaster Rated Match" else "Grandmaster Casual Match"
             },
             whiteName = cur.whiteName,

@@ -1,0 +1,471 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unmatched paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidServerTs(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isNonNegInt(v, maxVal) {
+      return v is int && v >= 0 && v <= maxVal;
+    }
+
+    function isValidRating(v) {
+      return v is int && v >= 400 && v <= 3500;
+    }
+
+    function isBoundedString(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserCloudProfile(data, expectedUid) {
+      return data.uid == expectedUid &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
+             data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4 &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
+             (!('avatarColorIndex' in data) || (data.avatarColorIndex is int && data.avatarColorIndex >= 0)) &&
+             (!('xp' in data) || (data.xp is int && data.xp >= 0)) &&
+             (!('dailyLoginStreak' in data) || (data.dailyLoginStreak is int && data.dailyLoginStreak >= 0)) &&
+             (!('lastDailyClaimEpochDay' in data) || (data.lastDailyClaimEpochDay is int && data.lastDailyClaimEpochDay >= 0)) &&
+             (!('totalPlayTimeSeconds' in data) || (data.totalPlayTimeSeconds is int && data.totalPlayTimeSeconds >= 0)) &&
+             (!('currentWinStreak' in data) || (data.currentWinStreak is int && data.currentWinStreak >= 0)) &&
+             (!('longestWinStreak' in data) || (data.longestWinStreak is int && data.longestWinStreak >= 0)) &&
+             (data.bulletRating is int && data.bulletRating >= 400 && data.bulletRating <= 3500) &&
+             (data.blitzRating is int && data.blitzRating >= 400 && data.blitzRating <= 3500) &&
+             (data.rapidRating is int && data.rapidRating >= 400 && data.rapidRating <= 3500) &&
+             (data.classicalRating is int && data.classicalRating >= 400 && data.classicalRating <= 3500) &&
+             (data.fischerRating is int && data.fischerRating >= 400 && data.fischerRating <= 3500) &&
+             (data.puzzleRating is int && data.puzzleRating >= 400 && data.puzzleRating <= 3500) &&
+             (!('bulletPeak' in data) || data.bulletPeak is int) &&
+             (!('bulletWins' in data) || data.bulletWins is int) &&
+             (!('bulletLosses' in data) || data.bulletLosses is int) &&
+             (!('bulletDraws' in data) || data.bulletDraws is int) &&
+             (!('blitzPeak' in data) || data.blitzPeak is int) &&
+             (!('blitzWins' in data) || data.blitzWins is int) &&
+             (!('blitzLosses' in data) || data.blitzLosses is int) &&
+             (!('blitzDraws' in data) || data.blitzDraws is int) &&
+             (!('rapidPeak' in data) || data.rapidPeak is int) &&
+             (!('rapidWins' in data) || data.rapidWins is int) &&
+             (!('rapidLosses' in data) || data.rapidLosses is int) &&
+             (!('rapidDraws' in data) || data.rapidDraws is int) &&
+             (!('classicalPeak' in data) || data.classicalPeak is int) &&
+             (!('classicalWins' in data) || data.classicalWins is int) &&
+             (!('classicalLosses' in data) || data.classicalLosses is int) &&
+             (!('classicalDraws' in data) || data.classicalDraws is int) &&
+             (!('fischerPeak' in data) || data.fischerPeak is int) &&
+             (!('fischerWins' in data) || data.fischerWins is int) &&
+             (!('fischerLosses' in data) || data.fischerLosses is int) &&
+             (!('fischerDraws' in data) || data.fischerDraws is int) &&
+             (!('puzzlePeak' in data) || data.puzzlePeak is int) &&
+             (!('puzzlesSolved' in data) || data.puzzlesSolved is int) &&
+             (!('puzzlesAttempted' in data) || data.puzzlesAttempted is int) &&
+             (!('puzzleStreak' in data) || data.puzzleStreak is int) &&
+             (!('bestPuzzleStreak' in data) || data.bestPuzzleStreak is int) &&
+             (!('tournamentsPlayed' in data) || data.tournamentsPlayed is int) &&
+             (!('tournamentWins' in data) || data.tournamentWins is int) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudMatchRecord(data, expectedUid) {
+      return data.userId == expectedUid &&
+             isBoundedString(data.userId, 1, 128) &&
+             isNonNegInt(data.localMatchId, 1000000000) &&
+             isBoundedString(data.whiteName, 1, 60) &&
+             isBoundedString(data.blackName, 1, 60) &&
+             (!('whiteRatingBefore' in data) || isValidRating(data.whiteRatingBefore)) &&
+             (!('whiteRatingAfter' in data) || isValidRating(data.whiteRatingAfter)) &&
+             (!('blackRatingBefore' in data) || isValidRating(data.blackRatingBefore)) &&
+             (!('blackRatingAfter' in data) || isValidRating(data.blackRatingAfter)) &&
+             data.playerSide in ['WHITE', 'BLACK', 'BOTH'] &&
+             data.variant in ['STANDARD', 'FISCHER960'] &&
+             data.category in ['BULLET', 'BLITZ', 'RAPID', 'CLASSICAL'] &&
+             isBoundedString(data.timeControlLabel, 1, 24) &&
+             (!('chess960Position' in data) || isNonNegInt(data.chess960Position, 959)) &&
+             data.result in ['WHITE_WIN', 'BLACK_WIN', 'DRAW', 'IN_PROGRESS'] &&
+             (!('termination' in data) || isBoundedString(data.termination, 0, 80)) &&
+             (!('openingEco' in data) || isBoundedString(data.openingEco, 0, 12)) &&
+             (!('openingName' in data) || isBoundedString(data.openingName, 0, 100)) &&
+             (!('movesSanCsv' in data) || isBoundedString(data.movesSanCsv, 0, 8000)) &&
+             isBoundedString(data.startFen, 10, 200) &&
+             isBoundedString(data.finalFen, 10, 200) &&
+             (!('moveCount' in data) || isNonNegInt(data.moveCount, 2000)) &&
+             (!('durationSeconds' in data) || isNonNegInt(data.durationSeconds, 1000000)) &&
+             (!('accuracyPercent' in data) || (data.accuracyPercent is number && data.accuracyPercent >= 0.0 && data.accuracyPercent <= 100.0)) &&
+             (!('pgnText' in data) || isBoundedString(data.pgnText, 0, 16000)) &&
+             isNonNegInt(data.timestampMs, 9999999999999) &&
+             data.favourite is bool &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidLeaderboardEntry(data, expectedUid) {
+      return data.uid == expectedUid &&
+             isBoundedString(data.uid, 1, 128) &&
+             isBoundedString(data.username, 2, 30) &&
+             isBoundedString(data.countryCode, 2, 4) &&
+             isValidRating(data.bulletRating) &&
+             isValidRating(data.blitzRating) &&
+             isValidRating(data.rapidRating) &&
+             (!('classicalRating' in data) || isValidRating(data.classicalRating)) &&
+             isValidRating(data.fischerRating) &&
+             isValidRating(data.puzzleRating) &&
+             (!('totalWins' in data) || isNonNegInt(data.totalWins, 1000000)) &&
+             (!('totalMatches' in data) || isNonNegInt(data.totalMatches, 2000000)) &&
+             data.listed is bool &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidOnlineRoom(data) {
+      return isBoundedString(data.roomCode, 4, 16) &&
+             isBoundedString(data.hostUid, 1, 128) &&
+             isBoundedString(data.hostName, 1, 40) &&
+             isValidRating(data.hostRating) &&
+             data.guestUid is string && data.guestUid.size() <= 128 &&
+             (!('guestName' in data) || isBoundedString(data.guestName, 0, 40)) &&
+             (!('guestRating' in data) || (data.guestRating is int && data.guestRating >= 0 && data.guestRating <= 3500)) &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 2 &&
+             data.memberUids[0] is string &&
+             data.openLobby is bool &&
+             data.status in ['waiting', 'active', 'finished'] &&
+             data.variant in ['STANDARD', 'FISCHER960'] &&
+             isNonNegInt(data.chess960Position, 959) &&
+             isBoundedString(data.timeControlLabel, 1, 24) &&
+             data.hostColor in ['WHITE', 'BLACK'] &&
+             data.turnColor in ['WHITE', 'BLACK'] &&
+             isBoundedString(data.startFen, 10, 200) &&
+             isBoundedString(data.currentFen, 10, 200) &&
+             (!('movesUciCsv' in data) || isBoundedString(data.movesUciCsv, 0, 8000)) &&
+             (!('movesSanCsv' in data) || isBoundedString(data.movesSanCsv, 0, 8000)) &&
+             (!('whiteTimeMs' in data) || isNonNegInt(data.whiteTimeMs, 86400000)) &&
+             (!('blackTimeMs' in data) || isNonNegInt(data.blackTimeMs, 86400000)) &&
+             data.result in ['IN_PROGRESS', 'WHITE_WIN', 'BLACK_WIN', 'DRAW'] &&
+             (!('termination' in data) || isBoundedString(data.termination, 0, 80)) &&
+             (!('winnerUid' in data) || (data.winnerUid is string && data.winnerUid.size() <= 128)) &&
+             (!('lastMoveByUid' in data) || (data.lastMoveByUid is string && data.lastMoveByUid.size() <= 128)) &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidCloudTournament(data) {
+      return isBoundedString(data.ownerUid, 1, 128) &&
+             isBoundedString(data.ownerName, 1, 40) &&
+             isBoundedString(data.title, 2, 80) &&
+             data.systemType in ['SWISS', 'ARENA', 'ROUND_ROBIN', 'WIN_ADVANCE'] &&
+             data.variant in ['STANDARD', 'FISCHER960'] &&
+             isBoundedString(data.timeControlLabel, 1, 24) &&
+             data.maxRounds is int && data.maxRounds >= 2 && data.maxRounds <= 12 &&
+             data.currentRound is int && data.currentRound >= 0 && data.currentRound <= 12 &&
+             data.status in ['UPCOMING', 'ACTIVE', 'COMPLETED'] &&
+             data.scoringMode in ['CLASSIC', 'WIN_ADVANCE'] &&
+             data.playerCount is int && data.playerCount >= 2 && data.playerCount <= 64 &&
+             (!('scheduleText' in data) || isBoundedString(data.scheduleText, 0, 120)) &&
+             (!('prizeText' in data) || isBoundedString(data.prizeText, 0, 120)) &&
+             data.listedPublic is bool &&
+             data.topStandings is list &&
+             data.topStandings.size() <= 16 &&
+             (data.topStandings.size() == 0 || data.topStandings[0] is string) &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Cloud Profile (Owner-only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'uid', 'username', 'countryCode', 'rapidRating', 'blitzRating',
+                         'bulletRating', 'classicalRating', 'fischerRating', 'puzzleRating',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'username', 'countryCode', 'bio', 'avatarColorIndex', 'xp',
+                         'dailyLoginStreak', 'lastDailyClaimEpochDay', 'totalPlayTimeSeconds',
+                         'currentWinStreak', 'longestWinStreak',
+                         'bulletRating', 'bulletPeak', 'bulletWins', 'bulletLosses', 'bulletDraws',
+                         'blitzRating', 'blitzPeak', 'blitzWins', 'blitzLosses', 'blitzDraws',
+                         'rapidRating', 'rapidPeak', 'rapidWins', 'rapidLosses', 'rapidDraws',
+                         'classicalRating', 'classicalPeak', 'classicalWins', 'classicalLosses', 'classicalDraws',
+                         'fischerRating', 'fischerPeak', 'fischerWins', 'fischerLosses', 'fischerDraws',
+                         'puzzleRating', 'puzzlePeak', 'puzzlesSolved', 'puzzlesAttempted',
+                         'puzzleStreak', 'bestPuzzleStreak', 'tournamentsPlayed', 'tournamentWins',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserCloudProfile(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserCloudProfile(incoming(), userId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'username', 'countryCode', 'bio', 'avatarColorIndex', 'xp',
+                         'dailyLoginStreak', 'lastDailyClaimEpochDay', 'totalPlayTimeSeconds',
+                         'currentWinStreak', 'longestWinStreak',
+                         'bulletRating', 'bulletPeak', 'bulletWins', 'bulletLosses', 'bulletDraws',
+                         'blitzRating', 'blitzPeak', 'blitzWins', 'blitzLosses', 'blitzDraws',
+                         'rapidRating', 'rapidPeak', 'rapidWins', 'rapidLosses', 'rapidDraws',
+                         'classicalRating', 'classicalPeak', 'classicalWins', 'classicalLosses', 'classicalDraws',
+                         'fischerRating', 'fischerPeak', 'fischerWins', 'fischerLosses', 'fischerDraws',
+                         'puzzleRating', 'puzzlePeak', 'puzzlesSolved', 'puzzlesAttempted',
+                         'puzzleStreak', 'bestPuzzleStreak', 'tournamentsPlayed', 'tournamentWins',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // 2. User-scoped Match History & Favourites Subcollection
+      match /matches/{matchId} {
+        allow get: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+        // Never reference existing() on unfiltered user subcollection list queries
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+                         isValidId(matchId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'localMatchId', 'whiteName', 'blackName',
+                           'playerSide', 'variant', 'category', 'timeControlLabel',
+                           'result', 'startFen', 'finalFen', 'timestampMs',
+                           'favourite', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'localMatchId', 'whiteName', 'blackName',
+                           'whiteRatingBefore', 'whiteRatingAfter', 'blackRatingBefore', 'blackRatingAfter',
+                           'playerSide', 'variant', 'category', 'timeControlLabel',
+                           'chess960Position', 'result', 'termination', 'openingEco', 'openingName',
+                           'movesSanCsv', 'startFen', 'finalFen', 'moveCount', 'durationSeconds',
+                           'accuracyPercent', 'pgnText', 'timestampMs', 'favourite',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudMatchRecord(incoming(), userId);
+
+        allow update: if isValidId(userId) &&
+                         isValidId(matchId) &&
+                         isOwner(userId) &&
+                         isValidCloudMatchRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'localMatchId', 'whiteName', 'blackName',
+                           'whiteRatingBefore', 'whiteRatingAfter', 'blackRatingBefore', 'blackRatingAfter',
+                           'playerSide', 'variant', 'category', 'timeControlLabel',
+                           'chess960Position', 'result', 'termination', 'openingEco', 'openingName',
+                           'movesSanCsv', 'startFen', 'finalFen', 'moveCount', 'durationSeconds',
+                           'accuracyPercent', 'pgnText', 'timestampMs', 'favourite', 'updatedAt'
+                         ]);
+
+        allow delete: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+      }
+    }
+
+    // 3. Public Non-PII Leaderboard
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+                    (existing().listed == true || existing().uid == request.auth.uid);
+      allow list: if isSignedIn() && existing().listed == true;
+
+      allow create: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'uid', 'username', 'countryCode', 'rapidRating', 'blitzRating',
+                         'bulletRating', 'fischerRating', 'puzzleRating', 'listed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'username', 'countryCode', 'bulletRating', 'blitzRating',
+                         'rapidRating', 'classicalRating', 'fischerRating', 'puzzleRating',
+                         'totalWins', 'totalMatches', 'listed', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidLeaderboardEntry(incoming(), userId);
+
+      allow update: if isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidLeaderboardEntry(incoming(), userId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'username', 'countryCode', 'bulletRating', 'blitzRating',
+                         'rapidRating', 'classicalRating', 'fischerRating', 'puzzleRating',
+                         'totalWins', 'totalMatches', 'listed', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // 4. Real-Time 1v1 Online Multiplayer Rooms
+    match /online_rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) &&
+                    (existing().openLobby == true || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() &&
+                    (existing().openLobby == true || request.auth.uid in existing().memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().guestUid == '' &&
+                       incoming().status == 'waiting' &&
+                       incoming().result == 'IN_PROGRESS' &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'roomCode', 'hostUid', 'hostName', 'hostRating', 'guestUid',
+                         'memberUids', 'openLobby', 'status', 'variant', 'chess960Position',
+                         'timeControlLabel', 'hostColor', 'turnColor', 'startFen',
+                         'currentFen', 'result', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'roomCode', 'hostUid', 'hostName', 'hostRating',
+                         'guestUid', 'guestName', 'guestRating',
+                         'memberUids', 'openLobby', 'status', 'variant', 'chess960Position',
+                         'timeControlLabel', 'hostColor', 'turnColor', 'startFen',
+                         'currentFen', 'movesUciCsv', 'movesSanCsv',
+                         'whiteTimeMs', 'blackTimeMs', 'result', 'termination',
+                         'winnerUid', 'lastMoveByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidOnlineRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidOnlineRoom(incoming()) &&
+                       existing().status != 'finished' &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().hostName == existing().hostName &&
+                       incoming().hostRating == existing().hostRating &&
+                       incoming().variant == existing().variant &&
+                       incoming().chess960Position == existing().chess960Position &&
+                       incoming().timeControlLabel == existing().timeControlLabel &&
+                       incoming().hostColor == existing().hostColor &&
+                       incoming().startFen == existing().startFen &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Join waiting room as guest
+                         (
+                           existing().status == 'waiting' &&
+                           existing().guestUid == '' &&
+                           request.auth.uid != existing().hostUid &&
+                           incoming().guestUid == request.auth.uid &&
+                           incoming().status == 'active' &&
+                           incoming().openLobby == false &&
+                           incoming().memberUids.size() == 2 &&
+                           existing().hostUid in incoming().memberUids &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'guestUid', 'guestName', 'guestRating',
+                             'memberUids', 'status', 'openLobby', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Play move (and optionally finish via checkmate/stalemate/timeout)
+                         (
+                           existing().status == 'active' &&
+                           request.auth.uid in existing().memberUids &&
+                           incoming().guestUid == existing().guestUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().openLobby == existing().openLobby &&
+                           incoming().status in ['active', 'finished'] &&
+                           incoming().lastMoveByUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'currentFen', 'movesUciCsv', 'movesSanCsv', 'turnColor',
+                             'whiteTimeMs', 'blackTimeMs', 'lastMoveByUid',
+                             'status', 'result', 'termination', 'winnerUid', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 3: Resign, claim draw, or abort room
+                         (
+                           existing().status in ['waiting', 'active'] &&
+                           request.auth.uid in existing().memberUids &&
+                           incoming().guestUid == existing().guestUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().status == 'finished' &&
+                           incoming().openLobby == false &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'openLobby', 'result', 'termination', 'winnerUid', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       existing().hostUid == request.auth.uid &&
+                       existing().status == 'waiting';
+    }
+
+    // 5. Cloud-Synced Tournaments
+    match /cloud_tournaments/{tournamentId} {
+      allow get: if isSignedIn() && isValidId(tournamentId) &&
+                    (existing().ownerUid == request.auth.uid || existing().listedPublic == true);
+      allow list: if isSignedIn() &&
+                    (existing().ownerUid == request.auth.uid || existing().listedPublic == true);
+
+      allow create: if isSignedIn() &&
+                       isValidId(tournamentId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'ownerUid', 'ownerName', 'title', 'systemType', 'variant',
+                         'timeControlLabel', 'maxRounds', 'currentRound', 'status',
+                         'scoringMode', 'playerCount', 'listedPublic', 'topStandings',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerUid', 'ownerName', 'title', 'systemType', 'variant',
+                         'timeControlLabel', 'maxRounds', 'currentRound', 'status',
+                         'scoringMode', 'playerCount', 'scheduleText', 'prizeText',
+                         'listedPublic', 'topStandings', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCloudTournament(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(tournamentId) &&
+                       isValidCloudTournament(incoming()) &&
+                       existing().ownerUid == request.auth.uid &&
+                       existing().status != 'COMPLETED' &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'currentRound', 'status', 'scheduleText', 'topStandings',
+                         'listedPublic', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(tournamentId) &&
+                       existing().ownerUid == request.auth.uid;
+    }
+  }
+}

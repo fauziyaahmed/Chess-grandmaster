@@ -58,6 +58,27 @@ class ChessRepository(private val dao: ChessDao) {
 
     suspend fun clearOngoingGame() = dao.clearOngoingGame()
 
+    suspend fun getProfileOnce(): PlayerProfileEntity? = dao.getProfileOnce()
+
+    suspend fun getTournamentParticipantsOnce(tournamentId: Long): List<TournamentParticipantEntity> =
+        dao.getTournamentParticipantsOnce(tournamentId)
+
+    suspend fun applyCloudProfileSnapshot(cloudProfile: PlayerProfileEntity) {
+        dao.upsertProfile(cloudProfile.copy(id = 1))
+    }
+
+    suspend fun mergeCloudMatches(cloudMatches: List<MatchHistoryEntity>) {
+        if (cloudMatches.isEmpty()) return
+        val existingTimestamps = dao.observeAllMatches().first().map { it.timestampMs }.toHashSet()
+        for (m in cloudMatches) {
+            val byId = if (m.id > 0L) dao.getMatchById(m.id) else null
+            if (byId == null && m.timestampMs !in existingTimestamps) {
+                dao.insertMatch(m.copy(id = if (m.id > 0L) m.id else 0L))
+                existingTimestamps.add(m.timestampMs)
+            }
+        }
+    }
+
     suspend fun ensureSeeded() {
         val existing = dao.getProfileOnce()
         if (existing == null) {
@@ -86,8 +107,8 @@ class ChessRepository(private val dao: ChessDao) {
             )
             dao.insertAnnouncement(
                 AnnouncementEntity(
-                    title = "Local Club Mode Active",
-                    body = "Cloud multiplayer sync is currently offline. All ratings, match history, tournaments, PGN archives, and puzzles are persisted locally on your device.",
+                    title = "Cloud Firestore Server & 1v1 Multiplayer Live",
+                    body = "Your ratings, match archive, favourites, global leaderboard, tournaments, and real-time 1v1 multiplayer rooms sync securely with Cloud Firestore.",
                     priority = "NORMAL"
                 )
             )

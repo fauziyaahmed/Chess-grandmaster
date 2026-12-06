@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -126,7 +128,10 @@ fun HomeScreen(
     onOpenSettings: () -> Unit = {},
     onOpenBoardEditor: () -> Unit = {},
     onOpenPuzzlesHub: () -> Unit = onOpenDailyPuzzle,
-    tournaments: List<TournamentEntity> = emptyList()
+    tournaments: List<TournamentEntity> = emptyList(),
+    onOpenOnlineLobby: () -> Unit = {},
+    isCloudConnected: Boolean = false,
+    cloudSyncStatus: String = ""
 ) {
     val dailyPuzzle = PuzzleLibrary.puzzleForDate(LocalDate.now())
     val todayClaimed = profile.lastDailyClaimEpochDay == LocalDate.now().toEpochDay()
@@ -216,14 +221,18 @@ fun HomeScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             ) {
                                 Icon(
-                                    Icons.Filled.AccountCircle,
+                                    imageVector = if (isCloudConnected) Icons.Filled.CloudDone else Icons.Filled.AccountCircle,
                                     contentDescription = "Account Mode",
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "${CountryFlag.emoji(profile.countryCode)} ${profile.username} · ${if (settings.accountMode == AccountMode.GUEST) "Guest" else "Account"}",
+                                    text = "${CountryFlag.emoji(profile.countryCode)} ${profile.username} · ${
+                                        if (isCloudConnected) "Cloud Synced"
+                                        else if (settings.accountMode == AccountMode.GUEST) "Guest"
+                                        else "Account"
+                                    }",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = Color.White,
                                     maxLines = 1,
@@ -463,6 +472,54 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).testTag("mode_logical_graphs"),
                         onClick = onOpenLogicalGraphs
                     )
+                }
+                if (isCloudConnected) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = EmeraldPrimary.copy(alpha = 0.14f)),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenOnlineLobby)
+                            .testTag("mode_online_cloud")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(EmeraldPrimary.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Public, contentDescription = null, tint = EmeraldPrimary)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Online 1v1 Cloud Room",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = cloudSyncStatus.ifBlank { "Create a room code or join live online opponents" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            FilledTonalButton(onClick = onOpenOnlineLobby) {
+                                Text("Play Live")
+                            }
+                        }
+                    }
                 }
             }
         }

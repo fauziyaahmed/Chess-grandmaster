@@ -286,6 +286,12 @@ class MainViewModel(
         }
     }
 
+    fun setListedOnLeaderboard(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(listedOnLeaderboard = enabled) }
+        }
+    }
+
     fun resetAllGameSettings() {
         viewModelScope.launch {
             settingsStore.updateSettings { cur ->

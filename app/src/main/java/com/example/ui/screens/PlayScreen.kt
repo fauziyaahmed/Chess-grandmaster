@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -181,7 +182,8 @@ fun PlayScreen(
     onToggleShowCoordinates: (Boolean) -> Unit = {},
     onToggleCoordinateFormat: (Boolean) -> Unit = {},
     onSelectNotationDisplayMode: ((String) -> Unit)? = null,
-    onImportAndReviewFen: (String) -> Unit = {}
+    onImportAndReviewFen: (String) -> Unit = {},
+    onOpenOnlineLobby: () -> Unit = {}
 ) {
     val state by gameViewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -409,6 +411,7 @@ fun PlayScreen(
                         onOpenFenDialog = { showFenImportDialog = true },
                         onToggleCastleGuide = gameViewModel::toggleCastleGuide,
                         onOpenBluetoothLobby = onOpenBluetoothLobby,
+                        onOpenOnlineLobby = onOpenOnlineLobby,
                         onRespondDrawOffer = gameViewModel::respondToDrawOffer,
                         onOpenConditional = { showConditionalSheet = true }
                     )
@@ -536,6 +539,7 @@ fun PlayScreen(
                     onOpenFenDialog = { showFenImportDialog = true },
                     onToggleCastleGuide = gameViewModel::toggleCastleGuide,
                     onOpenBluetoothLobby = onOpenBluetoothLobby,
+                    onOpenOnlineLobby = onOpenOnlineLobby,
                     onRespondDrawOffer = gameViewModel::respondToDrawOffer,
                     onOpenConditional = { showConditionalSheet = true }
                 )
@@ -851,6 +855,10 @@ fun PlayScreen(
                     showSetupSheet = false
                     onOpenBluetoothLobby()
                 },
+                onOpenOnlineLobby = {
+                    showSetupSheet = false
+                    onOpenOnlineLobby()
+                },
                 onSaveTimeControlPreference = onSaveTimeControlPreference
             )
         }
@@ -1041,6 +1049,7 @@ private fun MatchInfoPillsBar(
     onOpenFenDialog: () -> Unit,
     onToggleCastleGuide: () -> Unit,
     onOpenBluetoothLobby: () -> Unit,
+    onOpenOnlineLobby: () -> Unit = {},
     onRespondDrawOffer: (Boolean) -> Unit,
     onOpenConditional: () -> Unit
 ) {
@@ -1171,6 +1180,27 @@ private fun MatchInfoPillsBar(
                 }
             }
 
+            if (state.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE) {
+                Surface(
+                    color = EmeraldPrimary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.clickable(onClick = onOpenOnlineLobby).testTag("online_match_status_pill")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.Public, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Room ${state.onlineRoomCode ?: "LIVE"} · ${(state.onlineRoomStatus ?: "active").uppercase()}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = EmeraldPrimary
+                        )
+                    }
+                }
+            }
+
             if (state.conditionalMoves.isNotEmpty()) {
                 Surface(
                     color = ChampionshipGold.copy(alpha = 0.18f),
@@ -1285,6 +1315,24 @@ private fun MatchInfoPillsBar(
             }
         }
 
+        if (state.config.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE &&
+            state.onlineRoomStatus == "waiting" &&
+            state.result == GameResult.IN_PROGRESS
+        ) {
+            Surface(
+                color = ChampionshipGold.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().testTag("online_waiting_banner")
+            ) {
+                Text(
+                    text = "Room ${state.onlineRoomCode ?: ""} created — Share code with opponent. Moves & clocks unlock when they join.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ChampionshipGold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         state.conditionalStatusNotice?.let { notice ->
             Text(
                 text = notice,
@@ -1340,6 +1388,7 @@ private fun CoachDavidPanelCard(
         !state.isReviewingHistory &&
         state.config.opponentMode != PlayOpponentMode.TOURNAMENT &&
         state.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND &&
+        state.config.opponentMode != PlayOpponentMode.ONLINE_FIRESTORE &&
         state.config.opponentMode != PlayOpponentMode.SPECTATOR &&
         (state.playerSide == null || state.board.sideToMove == state.playerSide) &&
         fb != null &&
@@ -1575,7 +1624,8 @@ private fun CoachDavidPanelCard(
             if (fb?.shouldWarnMistake == true &&
                 state.result == GameResult.IN_PROGRESS &&
                 state.config.opponentMode != PlayOpponentMode.TOURNAMENT &&
-                state.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND
+                state.config.opponentMode != PlayOpponentMode.BLUETOOTH_FRIEND &&
+                state.config.opponentMode != PlayOpponentMode.ONLINE_FIRESTORE
             ) {
                 FilledTonalButton(
                     onClick = onUndoMistake,
@@ -2421,13 +2471,20 @@ private fun NewGameSetupSheet(
     settings: UserSettings,
     onStart: (GameSetupConfig) -> Unit,
     onOpenBluetoothLobby: () -> Unit,
+    onOpenOnlineLobby: () -> Unit = {},
     onSaveTimeControlPreference: (Boolean, String, Int, Int, Int) -> Unit
 ) {
     val initialCustomFen = remember(currentConfig.initialFen, activeStartFen, currentConfig.variant) {
         currentConfig.initialFen?.takeIf { it.isNotBlank() }
             ?: if (activeStartFen != ChessBoard.STANDARD_FEN && currentConfig.variant != GameVariant.FISCHER960) activeStartFen else ""
     }
-    var mode by remember { mutableStateOf(if (currentConfig.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND) PlayOpponentMode.VS_AI else currentConfig.opponentMode) }
+    var mode by remember {
+        mutableStateOf(
+            if (currentConfig.opponentMode == PlayOpponentMode.BLUETOOTH_FRIEND ||
+                currentConfig.opponentMode == PlayOpponentMode.ONLINE_FIRESTORE
+            ) PlayOpponentMode.VS_AI else currentConfig.opponentMode
+        )
+    }
     var variant by remember { mutableStateOf(currentConfig.variant) }
     var fenText by remember(initialCustomFen) { mutableStateOf(initialCustomFen) }
     val fenValidation = remember(fenText) {
@@ -2478,6 +2535,15 @@ private fun NewGameSetupSheet(
                 Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Bluetooth Friend")
+            }
+            FilledTonalButton(
+                onClick = onOpenOnlineLobby,
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = EmeraldPrimary.copy(alpha = 0.2f)),
+                modifier = Modifier.testTag("setup_online_cloud_btn")
+            ) {
+                Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(16.dp), tint = EmeraldPrimary)
+                Spacer(Modifier.width(4.dp))
+                Text("Online 1v1 Cloud", color = EmeraldPrimary)
             }
         }
 

@@ -22,10 +22,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -46,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -73,6 +77,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -123,7 +128,15 @@ fun ProfileScreen(
     onDeleteMatch: (Long) -> Unit = {},
     onOpenThemeStudio: (Int) -> Unit = {},
     onPreviewSound: (SoundEffect) -> Unit = {},
-    puzzleAttempts: List<PuzzleAttemptEntity> = emptyList()
+    puzzleAttempts: List<PuzzleAttemptEntity> = emptyList(),
+    cloudUserEmail: String? = null,
+    cloudUserUid: String? = null,
+    cloudSyncNotice: String = "",
+    isCloudSyncing: Boolean = false,
+    cloudSyncedMatchCount: Int = 0,
+    onToggleLeaderboardListing: (Boolean) -> Unit = {},
+    onBackupNow: () -> Unit = {},
+    onSignOutGoogle: (() -> Unit)? = null
 ) {
     val tab by mainViewModel.profileTabIndex.collectAsStateWithLifecycle()
     var showEditProfile by remember { mutableStateOf(false) }
@@ -149,7 +162,15 @@ fun ProfileScreen(
                     ratingSnapshots = ratingSnapshots,
                     achievements = achievements,
                     onEditProfile = { showEditProfile = true },
-                    onSwitchAccount = { mainViewModel.reopenAccountChoice() }
+                    onSwitchAccount = { mainViewModel.reopenAccountChoice() },
+                    cloudUserEmail = cloudUserEmail,
+                    cloudUserUid = cloudUserUid,
+                    cloudSyncNotice = cloudSyncNotice,
+                    isCloudSyncing = isCloudSyncing,
+                    cloudSyncedMatchCount = cloudSyncedMatchCount,
+                    onToggleLeaderboardListing = onToggleLeaderboardListing,
+                    onBackupNow = onBackupNow,
+                    onSignOutGoogle = onSignOutGoogle
                 )
                 1 -> MatchHistoryTab(
                     matches = matches,
@@ -163,7 +184,9 @@ fun ProfileScreen(
                     profile = profile,
                     settings = settings,
                     onOpenThemeStudio = onOpenThemeStudio,
-                    onPreviewSound = onPreviewSound
+                    onPreviewSound = onPreviewSound,
+                    cloudUserEmail = cloudUserEmail,
+                    onSignOutGoogle = onSignOutGoogle
                 )
             }
         }
@@ -214,7 +237,15 @@ private fun DashboardTab(
     ratingSnapshots: List<RatingSnapshotEntity>,
     achievements: List<AchievementItem>,
     onEditProfile: () -> Unit,
-    onSwitchAccount: () -> Unit
+    onSwitchAccount: () -> Unit,
+    cloudUserEmail: String? = null,
+    cloudUserUid: String? = null,
+    cloudSyncNotice: String = "",
+    isCloudSyncing: Boolean = false,
+    cloudSyncedMatchCount: Int = 0,
+    onToggleLeaderboardListing: (Boolean) -> Unit = {},
+    onBackupNow: () -> Unit = {},
+    onSignOutGoogle: (() -> Unit)? = null
 ) {
     var selectedChartFormat by remember { mutableStateOf("RAPID") }
     val level = RatingCalculator.levelForXp(profile.xp)
@@ -284,34 +315,140 @@ private fun DashboardTab(
             }
         }
 
-        // Account Session Card (Guest / Google Sign-In options)
+        // Firebase Cloud Server & Account Details Card
         item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            if (cloudUserUid != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("profile_cloud_card")
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("Account Status", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = settings.accountMode.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Filled.CloudDone, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(26.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("Firebase Cloud Server & Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = cloudUserEmail?.takeIf { it.isNotBlank() } ?: "Google Account Connected",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmeraldPrimary
+                                    )
+                                }
+                            }
+                            Surface(color = EmeraldPrimary.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
+                                Text(
+                                    text = "LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Account UID: ${cloudUserUid.take(18)}...",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Status: ${cloudSyncNotice.ifBlank { "Connected to Cloud Firestore" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ChampionshipGold
+                                )
+                                Text(
+                                    text = "Saved on Server: Profile & 6 Elo Ratings (users) · $cloudSyncedMatchCount/${matches.size} Matches & Favourites · Global Leaderboard · Online 1v1 Rooms · Cloud Tournaments",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("List on Global Leaderboard", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = settings.listedOnLeaderboard,
+                                onCheckedChange = onToggleLeaderboardListing,
+                                modifier = Modifier.testTag("profile_leaderboard_switch")
                             )
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onBackupNow,
+                                enabled = !isCloudSyncing,
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                                modifier = Modifier.weight(1f).testTag("profile_cloud_backup_btn")
+                            ) {
+                                if (isCloudSyncing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Syncing...")
+                                } else {
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sync & Backup")
+                                }
+                            }
+                            if (onSignOutGoogle != null) {
+                                OutlinedButton(
+                                    onClick = onSignOutGoogle,
+                                    modifier = Modifier.testTag("profile_google_signout_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Sign Out")
+                                }
+                            }
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = onSwitchAccount,
-                        modifier = Modifier.testTag("profile_account_options_btn")
+                }
+            } else {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Options")
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("Account Status", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = settings.accountMode.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onSwitchAccount,
+                            modifier = Modifier.testTag("profile_account_options_btn")
+                        ) {
+                            Text("Options")
+                        }
                     }
                 }
             }
@@ -737,7 +874,9 @@ private fun SettingsTab(
     profile: PlayerProfileEntity,
     settings: UserSettings,
     onOpenThemeStudio: (Int) -> Unit,
-    onPreviewSound: (SoundEffect) -> Unit
+    onPreviewSound: (SoundEffect) -> Unit,
+    cloudUserEmail: String? = null,
+    onSignOutGoogle: (() -> Unit)? = null
 ) {
     var selectedEloFormat by remember { mutableStateOf("RAPID") }
     val currentFmtElo = when (selectedEloFormat) {
@@ -1013,13 +1152,23 @@ private fun SettingsTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Session Mode", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                settings.accountMode.displayName,
+                                text = if (!cloudUserEmail.isNullOrBlank()) {
+                                    "Google Cloud ($cloudUserEmail)"
+                                } else {
+                                    settings.accountMode.displayName
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        FilledTonalButton(onClick = { mainViewModel.reopenAccountChoice() }) {
-                            Text("Google / Guest")
+                        if (onSignOutGoogle != null) {
+                            OutlinedButton(onClick = onSignOutGoogle) {
+                                Text("Sign Out")
+                            }
+                        } else {
+                            FilledTonalButton(onClick = { mainViewModel.reopenAccountChoice() }) {
+                                Text("Google / Guest")
+                            }
                         }
                     }
                     SettingSwitchRow("Train with Coach David by Default", settings.coachDavidDefault) {
