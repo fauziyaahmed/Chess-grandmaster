@@ -631,6 +631,14 @@ class EndgameViewModel(
         }
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        defenderJob?.cancel()
+        evalJob?.cancel()
+        voiceObserverJob?.cancel()
+        voiceEngine?.stop()
+    }
+
     private fun List<String>.countIndexedBySide(targetSide: PieceColor, startSide: PieceColor): Int {
         var side = startSide
         var count = 0

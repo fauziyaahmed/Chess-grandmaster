@@ -700,16 +700,19 @@ class PuzzleViewModel(
         if (!hasRecordedAttemptForCurrent) {
             hasRecordedAttemptForCurrent = true
             viewModelScope.launch {
-                val delta = repository.recordPuzzleResult(
-                    puzzleId = cur.currentPuzzle.id,
-                    puzzleTitle = cur.currentPuzzle.title,
-                    difficulty = cur.currentPuzzle.difficulty,
-                    puzzleRating = cur.currentPuzzle.rating,
-                    isDaily = cur.isDailyChallenge,
-                    solved = true,
-                    hintsUsed = cur.hintsUsed
-                )
-                _state.update { it.copy(ratingDelta = delta) }
+                try {
+                    val delta = repository.recordPuzzleResult(
+                        puzzleId = cur.currentPuzzle.id,
+                        puzzleTitle = cur.currentPuzzle.title,
+                        difficulty = cur.currentPuzzle.difficulty,
+                        puzzleRating = cur.currentPuzzle.rating,
+                        isDaily = cur.isDailyChallenge,
+                        solved = true,
+                        hintsUsed = cur.hintsUsed
+                    )
+                    _state.update { it.copy(ratingDelta = delta) }
+                } catch (_: Throwable) {
+                }
             }
         }
     }

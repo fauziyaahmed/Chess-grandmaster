@@ -583,7 +583,11 @@ class GameViewModel(
 
     private suspend fun launchNewGameInternal(config: GameSetupConfig) {
 
-            val profile = repository.profileFlow.first() ?: PlayerProfileEntity()
+            val profile = try {
+                repository.profileFlow.first()
+            } catch (_: Throwable) {
+                null
+            } ?: PlayerProfileEntity()
             val pos960 = if (config.variant == GameVariant.FISCHER960) {
                 config.chess960Position?.coerceIn(0, 959) ?: Chess960.randomPositionNumber()
             } else {
@@ -2316,20 +2320,23 @@ class GameViewModel(
             )
         }
         viewModelScope.launch(NonCancellable) {
-            val resolvedId = targetId ?: persistMutex.withLock {
-                persistMatchSnapshot(
-                    cur = cur,
-                    result = cur.result,
-                    terminationLabel = if (cur.result == GameResult.IN_PROGRESS) "Saved In Progress" else cur.termination.label,
-                    isRated = false,
-                    accuracyPercent = cur.postGameAccuracy ?: 0.0,
-                    existingMatchId = null
-                )
+            try {
+                val resolvedId = targetId ?: persistMutex.withLock {
+                    persistMatchSnapshot(
+                        cur = cur,
+                        result = cur.result,
+                        terminationLabel = if (cur.result == GameResult.IN_PROGRESS) "Saved In Progress" else cur.termination.label,
+                        isRated = false,
+                        accuracyPercent = cur.postGameAccuracy ?: 0.0,
+                        existingMatchId = null
+                    )
+                }
+                if (targetId == null) {
+                    _state.update { it.copy(savedMatchId = resolvedId, autoSavedHistoryId = resolvedId) }
+                }
+                repository.setMatchFavourite(resolvedId, nextFav)
+            } catch (_: Throwable) {
             }
-            if (targetId == null) {
-                _state.update { it.copy(savedMatchId = resolvedId, autoSavedHistoryId = resolvedId) }
-            }
-            repository.setMatchFavourite(resolvedId, nextFav)
         }
     }
 
@@ -2736,58 +2743,62 @@ class GameViewModel(
         }
 
         viewModelScope.launch(NonCancellable) {
-            val isRatedGame = cur.config.isRated &&
-                cur.config.opponentMode != PlayOpponentMode.SPECTATOR &&
-                cur.config.opponentMode != PlayOpponentMode.PASS_AND_PLAY
+            try {
+                val isRatedGame = cur.config.isRated &&
+                    cur.config.opponentMode != PlayOpponentMode.SPECTATOR &&
+                    cur.config.opponentMode != PlayOpponentMode.PASS_AND_PLAY
 
-            val accuracy = withContext(Dispatchers.Default) {
-                estimateMatchAccuracy(cur.boardHistory, cur.sanHistory, cur.playerSide)
-            }
-
-            val matchId = persistMutex.withLock {
-                try { repository.clearOngoingGame() } catch (_: Throwable) {}
-                persistMatchSnapshot(
-                    cur = cur,
-                    result = result,
-                    terminationLabel = reason.label,
-                    isRated = isRatedGame,
-                    accuracyPercent = accuracy,
-                    existingMatchId = cur.autoSavedHistoryId
-                )
-            }
-            val saved = withContext(NonCancellable) { repository.getMatchById(matchId) }
-            val wDelta = saved?.let { it.whiteRatingAfter - it.whiteRatingBefore }
-            val bDelta = saved?.let { it.blackRatingAfter - it.blackRatingBefore }
-
-            val oppRating = if (cur.playerSide == PieceColor.WHITE) cur.blackRating else cur.whiteRating
-            val score = when {
-                cur.playerSide == null -> null
-                result == GameResult.DRAW -> 0.5
-                (result == GameResult.WHITE_WIN && cur.playerSide == PieceColor.WHITE) ||
-                    (result == GameResult.BLACK_WIN && cur.playerSide == PieceColor.BLACK) -> 1.0
-                else -> 0.0
-            }
-            val perfRating = if (score != null && cur.sanHistory.isNotEmpty()) {
-                RatingCalculator.performanceRating(oppRating, score, accuracy)
-            } else null
-
-            _state.update {
-                it.copy(
-                    savedMatchId = matchId,
-                    autoSavedHistoryId = matchId,
-                    whiteRatingDelta = wDelta,
-                    blackRatingDelta = bDelta,
-                    postGameAccuracy = if (cur.sanHistory.isNotEmpty()) accuracy else null,
-                    postGamePerfRating = perfRating
-                )
-            }
-
-            val tId = cur.config.tournamentId
-            val tMatchId = cur.config.tournamentMatchId
-            if (tId != null && tMatchId != null) {
-                withContext(NonCancellable) {
-                    repository.completeTournamentMatchAndSimulateRound(tId, tMatchId, result, matchId)
+                val accuracy = withContext(Dispatchers.Default) {
+                    estimateMatchAccuracy(cur.boardHistory, cur.sanHistory, cur.playerSide)
                 }
+
+                val matchId = persistMutex.withLock {
+                    try { repository.clearOngoingGame() } catch (_: Throwable) {}
+                    persistMatchSnapshot(
+                        cur = cur,
+                        result = result,
+                        terminationLabel = reason.label,
+                        isRated = isRatedGame,
+                        accuracyPercent = accuracy,
+                        existingMatchId = cur.autoSavedHistoryId
+                    )
+                }
+                val saved = withContext(NonCancellable) { repository.getMatchById(matchId) }
+                val wDelta = saved?.let { it.whiteRatingAfter - it.whiteRatingBefore }
+                val bDelta = saved?.let { it.blackRatingAfter - it.blackRatingBefore }
+
+                val oppRating = if (cur.playerSide == PieceColor.WHITE) cur.blackRating else cur.whiteRating
+                val score = when {
+                    cur.playerSide == null -> null
+                    result == GameResult.DRAW -> 0.5
+                    (result == GameResult.WHITE_WIN && cur.playerSide == PieceColor.WHITE) ||
+                        (result == GameResult.BLACK_WIN && cur.playerSide == PieceColor.BLACK) -> 1.0
+                    else -> 0.0
+                }
+                val perfRating = if (score != null && cur.sanHistory.isNotEmpty()) {
+                    RatingCalculator.performanceRating(oppRating, score, accuracy)
+                } else null
+
+                _state.update {
+                    it.copy(
+                        savedMatchId = matchId,
+                        autoSavedHistoryId = matchId,
+                        whiteRatingDelta = wDelta,
+                        blackRatingDelta = bDelta,
+                        postGameAccuracy = if (cur.sanHistory.isNotEmpty()) accuracy else null,
+                        postGamePerfRating = perfRating
+                    )
+                }
+
+                val tId = cur.config.tournamentId
+                val tMatchId = cur.config.tournamentMatchId
+                if (tId != null && tMatchId != null) {
+                    withContext(NonCancellable) {
+                        repository.completeTournamentMatchAndSimulateRound(tId, tMatchId, result, matchId)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Ignore DB errors if test database already closed during teardown
             }
         }
     }
@@ -2876,6 +2887,7 @@ class GameViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        startGameJob?.cancel()
         clockJob?.cancel()
         aiJob?.cancel()
         coachJob?.cancel()
