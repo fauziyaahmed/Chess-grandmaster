@@ -81,12 +81,7 @@ object EndgameTablebase {
             }
         }
 
-        if (board.isInsufficientMaterial() || isTwoKnightsVsKing(counts)) {
-            val note = if (isTwoKnightsVsKing(counts)) {
-                "K + 2N vs K is a theoretical draw against best King defense (mate cannot be forced)."
-            } else {
-                "Insufficient mating material — exact theoretical draw regardless of move order."
-            }
+        if (board.isInsufficientMaterial()) {
             val drawMoves = legal.take(5).map { mv ->
                 TablebaseMoveEntry(
                     san = board.toSan(mv, legal),
@@ -102,9 +97,33 @@ object EndgameTablebase {
                 categoryLabel = category,
                 wdl = TablebaseWdl.DRAW,
                 dtmPly = 0,
-                principleSummary = note,
+                principleSummary = "Insufficient mating material — exact theoretical draw regardless of move order.",
                 rankedMoves = drawMoves
             )
+        }
+
+        if (isTwoKnightsVsKing(counts)) {
+            val quickCheck = engine.analyzePosition(board, maxDepth = 4, timeLimitMs = 220L)
+            if (quickCheck.mateIn == null) {
+                val drawMoves = legal.take(5).map { mv ->
+                    TablebaseMoveEntry(
+                        san = board.toSan(mv, legal),
+                        uci = mv.toUci(),
+                        wdl = TablebaseWdl.DRAW,
+                        dtmPly = 0,
+                        note = "Theoretical draw"
+                    )
+                }
+                return TablebaseProbeResult(
+                    isSupported = true,
+                    pieceCount = totalPieces,
+                    categoryLabel = category,
+                    wdl = TablebaseWdl.DRAW,
+                    dtmPly = 0,
+                    principleSummary = "K + 2N vs K is a theoretical draw against best King defense (mate cannot be forced without a defender pawn).",
+                    rankedMoves = drawMoves
+                )
+            }
         }
 
         // Exact KPvK theoretical guidance (if 3 pieces total and single pawn on board)
@@ -356,6 +375,8 @@ object EndgameTablebase {
         val wSig = counts.whiteSignature()
         val bSig = counts.blackSignature()
         return when {
+            (wSig == "QQ" && bSig.isEmpty()) || (bSig == "QQ" && wSig.isEmpty()) ->
+                "K+2Q vs K: Alternate heavy Queen checks rank-by-rank (roller mate) and watch carefully for accidental corner stalemate."
             (wSig == "Q" && bSig.isEmpty()) || (bSig == "Q" && wSig.isEmpty()) ->
                 "K+Q vs K: Confine the lone King to the edge using the Knight-jump box, bring your King up to help, and watch for corner stalemate."
             (wSig == "R" && bSig.isEmpty()) || (bSig == "R" && wSig.isEmpty()) ->
@@ -372,8 +393,14 @@ object EndgameTablebase {
                 val corners = if (isLightBishop) "a1 / h8 (light corners)" else "a8 / h1 (dark corners)"
                 "K+B+N vs K: Force the lone King strictly toward $corners matching your Bishop's color."
             }
+            (wSig == "NN" && bSig == "P") || (bSig == "NN" && wSig == "P") ->
+                "Troitsky Line (K+2N vs K+P): Blockade the spare enemy pawn firmly with one Knight, drive the King to the corner with King+Knight, and only unleash the blockade Knight for mate."
             (wSig == "RR" && bSig.isEmpty()) || (bSig == "RR" && wSig.isEmpty()) ->
                 "K+2R vs K: Alternate Rook checks rank-by-rank (Ladder Mate) — keep the Rooks separated on safe files."
+            (wSig == "R" && bSig == "B") || (bSig == "R" && wSig == "B") ->
+                "K+R vs K+B: Drive the defending King toward the corner of the OPPOSITE color of its Bishop to break the fortress."
+            (wSig == "R" && bSig == "N") || (bSig == "R" && wSig == "N") ->
+                "K+R vs K+N: Separate the Knight from its King with your Rook, restrict the edge squares, and trap it away from center safety."
             (wSig == "Q" && bSig == "R") || (bSig == "Q" && wSig == "R") ->
                 "K+Q vs K+R: Theoretical Win for the Queen (watch for stalemate rook sacrifices!). Use King+Queen battery checks to win the Rook or mate."
             wSig.contains("R") && bSig.contains("R") && counts.whitePawns + counts.blackPawns in 1..2 ->

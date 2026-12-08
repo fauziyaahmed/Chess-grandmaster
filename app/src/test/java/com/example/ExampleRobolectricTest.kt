@@ -428,6 +428,12 @@ class ExampleRobolectricTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("endgame_trainer_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("endgame_category_row")
+            .performScrollToNode(hasTestTag("endgame_cat_ROOK_ENDGAMES"))
+        composeRule.onNodeWithTag("endgame_cat_ROOK_ENDGAMES").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("endgame_category_row")
+            .performScrollToNode(hasTestTag("endgame_cat_BASIC_MATES"))
         composeRule.onNodeWithTag("endgame_cat_BASIC_MATES").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("endgame_trainer_list").performScrollToNode(hasTestTag("endgame_box_toggle_btn"))
@@ -839,7 +845,33 @@ class ExampleRobolectricTest {
         assertEquals(com.example.chess.engine.TacticalThemeFilter.SKEWER, puzzleVm.state.value.selectedThemeFilter)
         assertTrue(puzzleVm.state.value.currentPuzzle.theme.contains("Skewer", ignoreCase = true))
 
+        // Filter by BRILLIANT and verify Brilliant Move (!!) badge appears
+        composeRule.onNodeWithTag("tactical_themes_filter_row")
+            .performScrollToNode(hasTestTag("theme_filter_BRILLIANT"))
+        composeRule.onNodeWithTag("theme_filter_BRILLIANT").performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.example.chess.engine.TacticalThemeFilter.BRILLIANT, puzzleVm.state.value.selectedThemeFilter)
+        assertTrue(puzzleVm.state.value.currentPuzzle.isBrilliant)
+        composeRule.onNodeWithTag("puzzles_tactics_list")
+            .performScrollToNode(hasTestTag("puzzle_brilliant_badge"))
+        composeRule.onNodeWithTag("puzzle_brilliant_badge").assertIsDisplayed()
+
+        // Filter by MIDDLEGAME and verify Middlegame puzzle + badge appear
+        composeRule.onNodeWithTag("puzzles_tactics_list")
+            .performScrollToNode(hasTestTag("tactical_themes_filter_row"))
+        composeRule.onNodeWithTag("tactical_themes_filter_row")
+            .performScrollToNode(hasTestTag("theme_filter_MIDDLEGAME"))
+        composeRule.onNodeWithTag("theme_filter_MIDDLEGAME").performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.example.chess.engine.TacticalThemeFilter.MIDDLEGAME, puzzleVm.state.value.selectedThemeFilter)
+        assertTrue(puzzleVm.state.value.currentPuzzle.isMiddlegame)
+        composeRule.onNodeWithTag("puzzles_tactics_list")
+            .performScrollToNode(hasTestTag("puzzle_middlegame_badge"))
+        composeRule.onNodeWithTag("puzzle_middlegame_badge").assertIsDisplayed()
+
         // Filter by DISCOVERY and verify Discovery puzzle loads
+        composeRule.onNodeWithTag("puzzles_tactics_list")
+            .performScrollToNode(hasTestTag("tactical_themes_filter_row"))
         composeRule.onNodeWithTag("tactical_themes_filter_row")
             .performScrollToNode(hasTestTag("theme_filter_DISCOVERY"))
         composeRule.onNodeWithTag("theme_filter_DISCOVERY").performClick()

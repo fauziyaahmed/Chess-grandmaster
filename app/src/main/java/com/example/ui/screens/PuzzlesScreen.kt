@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -30,12 +32,14 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.chess.engine.EndgameLibrary
 import com.example.chess.engine.PieceColor
 import com.example.chess.engine.PuzzleDifficulty
 import com.example.chess.engine.PuzzleLibrary
@@ -195,7 +200,7 @@ fun PuzzlesScreen(
                                     Column {
                                         Text("Endgame Trainer", style = MaterialTheme.typography.titleMedium, color = ChampionshipGold)
                                         Text(
-                                            "Practice K+Q vs K, K+R vs K & 12 Checkmate Drills",
+                                            "Practice 2 Knights, Rook Games & ${EndgameLibrary.ALL_DRILLS.size} Checkmate Drills",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -235,9 +240,47 @@ fun PuzzlesScreen(
                                 modifier = Modifier.testTag("tactical_themes_filter_row")
                             ) {
                                 items(TacticalThemeFilter.entries) { themeFilter ->
+                                    val isBrilliantChip = themeFilter == TacticalThemeFilter.BRILLIANT
+                                    val isMidgameChip = themeFilter == TacticalThemeFilter.MIDDLEGAME
                                     FilterChip(
                                         selected = state.selectedThemeFilter == themeFilter,
                                         onClick = { puzzleViewModel.setThemeFilter(themeFilter) },
+                                        leadingIcon = when {
+                                            isBrilliantChip -> {
+                                                {
+                                                    Icon(
+                                                        Icons.Filled.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = ElectricCyan,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            isMidgameChip -> {
+                                                {
+                                                    Icon(
+                                                        Icons.Filled.Shield,
+                                                        contentDescription = null,
+                                                        tint = ChampionshipGold,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            else -> null
+                                        },
+                                        colors = when {
+                                            isBrilliantChip -> FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = ElectricCyan.copy(alpha = 0.22f),
+                                                selectedLabelColor = ElectricCyan,
+                                                labelColor = ElectricCyan
+                                            )
+                                            isMidgameChip -> FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = ChampionshipGold.copy(alpha = 0.22f),
+                                                selectedLabelColor = ChampionshipGold,
+                                                labelColor = ChampionshipGold
+                                            )
+                                            else -> FilterChipDefaults.filterChipColors()
+                                        },
                                         label = { Text(themeFilter.label) },
                                         modifier = Modifier.testTag("theme_filter_${themeFilter.name}")
                                     )
@@ -408,6 +451,68 @@ fun PuzzlesScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                if (state.currentPuzzle.isBrilliant || state.currentPuzzle.isMiddlegame) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    ) {
+                                        if (state.currentPuzzle.isBrilliant) {
+                                            Surface(
+                                                color = ElectricCyan.copy(alpha = 0.20f),
+                                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.testTag("puzzle_brilliant_badge")
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = ElectricCyan,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "!! BRILLIANT MOVE",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = ElectricCyan
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (state.currentPuzzle.isMiddlegame) {
+                                            Surface(
+                                                color = ChampionshipGold.copy(alpha = 0.18f),
+                                                border = BorderStroke(1.dp, ChampionshipGold.copy(alpha = 0.55f)),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.testTag("puzzle_middlegame_badge")
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Shield,
+                                                        contentDescription = null,
+                                                        tint = ChampionshipGold,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "MIDDLEGAME",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = ChampionshipGold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = when {
                                         state.trainerMode == PuzzleTrainerMode.PUZZLE_RUSH -> "RUSH · ${state.currentPuzzle.title}"
@@ -538,20 +643,52 @@ fun PuzzlesScreen(
                         }
 
                         if (state.status == PuzzleStatus.SOLVED) {
+                            val isBrilliantSolve = state.currentPuzzle.isBrilliant
+                            val solveAccent = if (isBrilliantSolve) ElectricCyan else EmeraldPrimary
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = EmeraldPrimary.copy(alpha = 0.16f)),
+                                colors = CardDefaults.cardColors(containerColor = solveAccent.copy(alpha = 0.16f)),
+                                border = if (isBrilliantSolve) BorderStroke(1.2.dp, ElectricCyan.copy(alpha = 0.65f)) else null,
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldPrimary)
-                                        Spacer(Modifier.width(8.dp))
-                                        val deltaText = state.ratingDelta?.let { if (it >= 0) "+$it" else "$it" } ?: ""
-                                        Text(
-                                            text = "Puzzle Solved! $deltaText Rating",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = EmeraldPrimary
-                                        )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = if (isBrilliantSolve) Icons.Filled.AutoAwesome else Icons.Filled.CheckCircle,
+                                                contentDescription = null,
+                                                tint = solveAccent
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            val deltaText = state.ratingDelta?.let { if (it >= 0) "+$it" else "$it" } ?: ""
+                                            Text(
+                                                text = if (isBrilliantSolve) {
+                                                    "Brilliant Move !! $deltaText Rating"
+                                                } else {
+                                                    "Puzzle Solved! $deltaText Rating"
+                                                },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = solveAccent
+                                            )
+                                        }
+                                        if (isBrilliantSolve) {
+                                            Surface(
+                                                color = ElectricCyan.copy(alpha = 0.22f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.testTag("puzzle_brilliant_solved_badge")
+                                            ) {
+                                                Text(
+                                                    text = "!!",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ElectricCyan,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = state.currentPuzzle.explanation,
@@ -639,8 +776,41 @@ fun PuzzlesScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
-                                    Text(p.title, style = MaterialTheme.typography.titleMedium)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (p.isBrilliant) {
+                                            Surface(
+                                                color = ElectricCyan.copy(alpha = 0.22f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "!!",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ElectricCyan,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        if (p.isMiddlegame) {
+                                            Surface(
+                                                color = ChampionshipGold.copy(alpha = 0.18f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "MID",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ChampionshipGold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(p.title, style = MaterialTheme.typography.titleMedium)
+                                    }
                                     Text(
                                         "${p.difficulty.label} · ${p.theme}",
                                         style = MaterialTheme.typography.bodyMedium,

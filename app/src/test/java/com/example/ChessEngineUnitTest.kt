@@ -424,10 +424,14 @@ class ChessEngineUnitTest {
     fun `endgame library drills are all valid winning positions and engine finds mates in KQ and KR`() {
         val engine = ChessEngine()
         val ids = HashSet<String>()
-        assertTrue(com.example.chess.engine.EndgameLibrary.ALL_DRILLS.any { it.materialCode == "K + Q vs K" })
-        assertTrue(com.example.chess.engine.EndgameLibrary.ALL_DRILLS.any { it.materialCode == "K + R vs K" })
+        val allDrills = com.example.chess.engine.EndgameLibrary.ALL_DRILLS
+        assertTrue("Expected expanded endgame variety (>= 28 drills), got ${allDrills.size}", allDrills.size >= 28)
+        assertTrue(allDrills.any { it.materialCode == "K + Q vs K" })
+        assertTrue(allDrills.any { it.materialCode == "K + R vs K" })
+        assertTrue(allDrills.any { it.category == com.example.chess.engine.EndgameCategory.ROOK_ENDGAMES })
+        assertTrue(allDrills.any { it.materialCode.contains("2N") })
 
-        for (drill in com.example.chess.engine.EndgameLibrary.ALL_DRILLS) {
+        for (drill in allDrills) {
             assertTrue("Duplicate drill id: ${drill.id}", ids.add(drill.id))
             val board = ChessBoard.fromFen(drill.fen)
             assertEquals("Drill ${drill.id} must be IN_PROGRESS", GameResult.IN_PROGRESS, board.evaluateTermination().first)
@@ -772,11 +776,18 @@ class ChessEngineUnitTest {
             }
         }
 
+        val brilliantPuzzles = com.example.chess.engine.PuzzleLibrary.filterPuzzles(null, com.example.chess.engine.TacticalThemeFilter.BRILLIANT)
+        val middlegamePuzzles = com.example.chess.engine.PuzzleLibrary.filterPuzzles(null, com.example.chess.engine.TacticalThemeFilter.MIDDLEGAME)
         val pinPuzzles = com.example.chess.engine.PuzzleLibrary.filterPuzzles(null, com.example.chess.engine.TacticalThemeFilter.PIN)
         val forkPuzzles = com.example.chess.engine.PuzzleLibrary.filterPuzzles(null, com.example.chess.engine.TacticalThemeFilter.FORK)
         val skewerPuzzles = com.example.chess.engine.PuzzleLibrary.filterPuzzles(null, com.example.chess.engine.TacticalThemeFilter.SKEWER)
         val discoveryPuzzles = com.example.chess.engine.PuzzleLibrary.filterPuzzles(null, com.example.chess.engine.TacticalThemeFilter.DISCOVERY)
 
+        assertTrue("Expected at least 50 total puzzles, got ${all.size}", all.size >= 50)
+        assertTrue("Expected at least 15 Brilliant Move puzzles, got ${brilliantPuzzles.size}", brilliantPuzzles.size >= 15)
+        assertTrue(brilliantPuzzles.all { it.isBrilliant })
+        assertTrue("Expected at least 14 Middlegame puzzles, got ${middlegamePuzzles.size}", middlegamePuzzles.size >= 14)
+        assertTrue(middlegamePuzzles.all { it.isMiddlegame })
         assertTrue("Expected Pin puzzles", pinPuzzles.isNotEmpty())
         assertTrue("Expected Fork puzzles", forkPuzzles.isNotEmpty())
         assertTrue("Expected Skewer puzzles", skewerPuzzles.isNotEmpty())

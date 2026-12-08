@@ -176,15 +176,16 @@ fun EndgameScreen(
                     FilterChip(
                         selected = state.selectedCategory == null,
                         onClick = { endgameViewModel.selectCategory(null) },
-                        label = { Text("All Drills") },
+                        label = { Text("All Drills (${EndgameLibrary.ALL_DRILLS.size})") },
                         modifier = Modifier.testTag("endgame_cat_all")
                     )
                 }
                 items(EndgameCategory.entries) { cat ->
+                    val catCount = EndgameLibrary.drillsForCategory(cat).size
                     FilterChip(
                         selected = state.selectedCategory == cat,
                         onClick = { endgameViewModel.selectCategory(cat) },
-                        label = { Text(cat.label) },
+                        label = { Text("${cat.label} ($catCount)") },
                         modifier = Modifier.testTag("endgame_cat_${cat.name}")
                     )
                 }
